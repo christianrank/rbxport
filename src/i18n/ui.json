@@ -1841,6 +1841,7 @@
   "{count} tracks found",
   "{count} tracks missing",
   "{count} tracks to copy ({size})",
+  "{device} is still syncing. Deselect it to sync to other USB devices.",
   "{device}: Could not format. {reason}",
   "{device}: Formatted.",
   "{device}: cues and beat grids already match your library; nothing was changed.",

@@ -18,7 +18,7 @@ import { shiftByGridBeats } from "@/lib/player";
 import type {
   AppErrorDto, Backend, JogImageState, Backup, BackupProgress, BackupSizes, Cue, DeckEvent, Device, DeviceSettings, Edits, ExplorerRoot, ExportReport,
   DatabaseDrive, EditHistoryState, FilterValues, GridState, LibraryProblem, LibrarySummary, Limiter, LinkPeerSeen, LinkStatus, RelatedCriterion, RowDto, SortKey,
-  SelectionDetails, SmartRule, StickDefaults, SyncPlaylist, SyncProgress, Tick, TrackDetails, TrackField,
+  SelectionDetails, SmartRule, StickDefaults, SyncDeviceReport, SyncPlaylist, SyncProgress, Tick, TrackDetails, TrackField,
   PreferencesRequest, RelocateProgress, RelocateReport, RelocateSearch, UpdateCheck, UpdateProgress, UpdateReady, ExportProgress,
   DeckId, DeviceTrackSource, TrackFilter, TreeNode, ViewHandle, ViewSpec, WaveformKind, LogLine, LogLevel,
 } from "./types";
@@ -1034,10 +1034,30 @@ export function createMockBackend(options: MockOptions = {}): Backend {
     exportJobs.set(path, progress);
     for (const listener of exportListeners) listener(progress);
   };
-  const mockExport = async (path: string, write: () => ExportReport) => {
+  // The sticks being written to now. As the backend's reservation does, a
+  // second export to one of them is refused while exports to other sticks
+  // run beside it.
+  const writingExports = new Set<string>();
+  const alreadyExporting = "An export to this device is already running.";
+  const reserveExport = (path: string) => {
+    if (writingExports.has(path)) return null;
+    writingExports.add(path);
+    return () => { writingExports.delete(path); };
+  };
+  // `window.__holdExports = true` keeps each export copying until
+  // `window.__finishExport(path)`, so a test can start another one beside it.
+  const holdExport = async (path: string) => {
+    const page = globalThis as unknown as { __holdExports?: boolean; __finishExport?: (path: string) => void; __heldExports?: Map<string, () => void> };
+    if (!page.__holdExports) return;
+    const held = page.__heldExports ??= new Map();
+    page.__finishExport ??= (at: string) => { held.get(at)?.(); held.delete(at); };
+    await new Promise<void>(resolve => held.set(path, resolve));
+  };
+  const mockExportReserved = async (path: string, write: () => ExportReport) => {
     cancelledExports.delete(path);
     tellExport(path, "copying");
     await wait(undefined);
+    await holdExport(path);
     if (cancelledExports.has(path)) {
       tellExport(path, "cancelled");
       throw new Error("Export stopped.");
@@ -1051,6 +1071,15 @@ export function createMockBackend(options: MockOptions = {}): Backend {
     } catch (error) {
       tellExport(path, "failed");
       throw error;
+    }
+  };
+  const mockExport = async (path: string, write: () => ExportReport) => {
+    const release = reserveExport(path);
+    if (!release) throw Object.assign(new Error(alreadyExporting), { kind: "internal" });
+    try {
+      return await mockExportReserved(path, write);
+    } finally {
+      release();
     }
   };
 
@@ -2678,6 +2707,7 @@ export function createMockBackend(options: MockOptions = {}): Backend {
     exportTracksToDevice: (tracks, destination, defaults) => {
       const device = devices.find((d) => d.path === destination);
       if (!device) return Promise.reject(new Error("That device is no longer connected."));
+      if (writingExports.has(destination)) return Promise.reject(Object.assign(new Error(alreadyExporting), { kind: "internal" }));
       const loose = looseTracks.get(destination) ?? new Set<string>();
       for (const track of tracks) loose.add(track);
       looseTracks.set(destination, loose);
@@ -2692,48 +2722,57 @@ export function createMockBackend(options: MockOptions = {}): Backend {
     openMissingFiles: () => wait(false),
     onMissingFilesRequested: () => () => {},
     missingFilesReady: () => wait(false),
-    // Stick after stick, each announced before and after, as the real run
+    // Every stick at once, each announced before and after, as the real run
     // is. A destination that is not a mock device is a stick that was
-    // pulled: its entry carries the error and the others their reports.
+    // pulled, and one another export is still writing is refused: its entry
+    // carries the error and the others their reports.
     syncDevices: async (playlists, destinations, defaults, automatic, ejectAfterSync, deleteUnlistedMusic) => {
       if (playlists.length === 0) throw new Error("That playlist has no tracks to export.");
-      const reports = [];
-      for (const path of destinations) {
+      const reservations = destinations.map(path => reserveExport(path));
+      const syncOne = async (path: string, release: (() => void) | null): Promise<SyncDeviceReport> => {
         const tell = (state: SyncProgress["state"]) => {
           for (const listener of syncProgressListeners) listener({ path, state });
         };
-        tell("writing");
-        cancelledExports.delete(path);
-        tellExport(path, "copying");
-        await wait(undefined);
-        tellExport(path, "copying", 50);
-        await wait(undefined);
-        const device = devices.find((d) => d.path === path);
-        if (cancelledExports.has(path)) {
-          tellExport(path, "cancelled");
+        if (!release) {
+          tell("writing");
           tell("failed");
-          reports.push({ path, error: "Export stopped." });
-          continue;
+          return { path, error: alreadyExporting };
         }
-        if (device) {
+        try {
+          tell("writing");
+          cancelledExports.delete(path);
+          tellExport(path, "copying");
+          await wait(undefined);
+          await holdExport(path);
+          tellExport(path, "copying", 50);
+          await wait(undefined);
+          const device = devices.find((d) => d.path === path);
+          if (cancelledExports.has(path)) {
+            tellExport(path, "cancelled");
+            tell("failed");
+            return { path, error: "Export stopped." };
+          }
+          if (!device) {
+            tell("failed");
+            tellExport(path, "failed");
+            return { path, error: "That device is no longer connected." };
+          }
           const report = writeTo(device, playlists, defaults, deleteUnlistedMusic);
           const ejected = Boolean(ejectAfterSync && report.verified && report.skipped.length === 0 && report.failed.length === 0);
           if (ejected) {
             tell("ejecting");
             devices.splice(devices.indexOf(device), 1);
           }
-          reports.push({ path, report, ejected });
           if (automatic) autoSync.add(path);
           else if (automatic === false) autoSync.delete(path);
           tell("done");
           tellExport(path, "done", 100);
-        } else {
-          reports.push({ path, error: "That device is no longer connected." });
-          tell("failed");
-          tellExport(path, "failed");
+          return { path, report, ejected };
+        } finally {
+          release();
         }
-      }
-      return reports;
+      };
+      return Promise.all(destinations.map((path, i) => syncOne(path, reservations[i] ?? null)));
     },
     // Synthetic sizes, but the same deduplication and peak/net distinction.
     estimateSync: (playlists, destinations) => wait(destinations.map((path) => {

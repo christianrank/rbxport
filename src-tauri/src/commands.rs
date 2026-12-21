@@ -2731,7 +2731,8 @@ fn set_export_failure<R: tauri::Runtime>(
     }
 }
 
-#[tauri::command]
+// Off the main thread: eject_device holds EXPORT_CANCEL while another stick ejects.
+#[tauri::command(async)]
 pub fn cancel_export(path: &str) {
     if let Ok(jobs) = EXPORT_CANCEL.lock() {
         if let Some(cancel) = jobs.get(path) {
@@ -7633,6 +7634,70 @@ mod tests {
         assert!(report.error.is_none(), "{:?}", report.error);
         assert!(report.report.is_some_and(|r| r.up_to_date || r.tracks > 0));
         assert!(!rbl_export::recovery_pending(stick), "the valid journal was recovered");
+    }
+
+    /// Exports started one after the other to different sticks (a SYNC in
+    /// the Sync Manager, then an Export Playlist in the main window, or a
+    /// second SYNC) each hold their own stick and run at the same time. A
+    /// second export to a stick that is still being written is refused, and
+    /// starting the second job keeps the first one's progress.
+    #[test]
+    fn exports_to_different_sticks_run_at_once_and_one_to_a_busy_stick_is_refused() {
+        use tauri::Manager;
+        let dir = tempfile::tempdir().unwrap();
+        let (state, location, first_dir) = export_rig(dir.path(), |_| {});
+        let state = std::sync::Arc::new(state);
+        let library = state.library().unwrap();
+        let share = &location.share_root;
+        let second_dir = crate::test_stick::stick();
+        let (first, second) = (first_dir.path(), second_dir.path());
+        let playlists = [rbl_db::fixture::playlist_id(0)];
+        let selection = super::ExportSelection::from_playlists(&state, &library, share, &playlists, false).unwrap();
+        let app = tauri::test::mock_app();
+        app.manage(std::sync::Arc::clone(&state));
+        let job = |stick: &std::path::Path| super::export_progress().into_iter().find(|job| job.path == stick.to_string_lossy());
+
+        let first_job = super::reserve_export(app.handle(), first, None).unwrap();
+        let (started, writing) = std::sync::mpsc::channel();
+        let (go, go_on) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            // Owned here, so a failed assertion drops it and the held export
+            // goes on instead of the scope waiting for it forever.
+            let go = go;
+            let selection = &selection;
+            let first_job = &first_job;
+            let writer = scope.spawn(move || {
+                let mut held = false;
+                super::write_export(first, selection, None, None, first_job.volume.as_ref(), false, false, false, None, &mut |_| {
+                    // Stop part-way, still reserved, until the other stick is done.
+                    if !held {
+                        held = true;
+                        let _ = started.send(());
+                        let _ = go_on.recv();
+                    }
+                }, &|| false)
+            });
+            writing.recv().unwrap();
+
+            let refused = super::reserve_export(app.handle(), first, None).err().expect("the busy stick is refused");
+            assert!(refused.full_message().contains("An export to this device is already running."), "{}", refused.full_message());
+            let mut second_job = super::reserve_export(app.handle(), second, None).expect("another stick is free");
+            assert!(job(first).is_some_and(|job| job.state == "preparing"), "the second job kept the first one's progress");
+            let report = super::sync_one_device(app.handle(), &state, &library, share, selection, second.to_string_lossy().into_owned(), None, false, false, None, &mut second_job);
+            assert!(report.error.is_none(), "{:?}", report.error);
+            assert!(report.report.is_some_and(|report| report.verified && report.tracks > 0));
+            // The second stick finished while the first is still writing.
+            assert!(job(second).is_some_and(|job| job.state == "done"));
+            assert!(job(first).is_some_and(|job| job.state == "preparing"));
+            assert!(super::EXPORT_CANCEL.lock().unwrap().contains_key(first.to_string_lossy().as_ref()));
+            drop(second_job);
+
+            go.send(()).unwrap();
+            let written = writer.join().unwrap().unwrap();
+            assert!(written.verified && written.tracks > 0);
+        });
+        drop(first_job);
+        assert!(super::reserve_export(app.handle(), first, None).is_ok(), "the stick is free once its export ends");
     }
 
     /// An edit made with three tracks selected writes all three, and one

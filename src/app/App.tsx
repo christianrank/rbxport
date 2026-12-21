@@ -58,7 +58,7 @@ import { clampWidth, fitInfo, fitTree, infoBounds, paletteBounds, sidePanels, su
 import { exportSummary } from "@/lib/exportSummary";
 import { prepareDevicePlaylistDrop } from "@/lib/devicePlaylistDrop";
 import { deviceId, devicePath, renamedDevice } from "@/lib/devices";
-import { canEditDeviceNode, DEVICE_ASKS, deviceNodeId, deviceParentFor, devicePlaylistsOf, isDeviceLibraryKind, parseDeviceNodeId } from "@/lib/deviceLibrary";
+import { canEditDeviceNode, DEVICE_ASKS, deviceIsBusy, deviceNodeId, deviceParentFor, devicePlaylistsOf, isDeviceLibraryKind, parseDeviceNodeId } from "@/lib/deviceLibrary";
 import { useDeviceLibraries } from "@/store/useDeviceLibraries";
 import { refusal, resolveMenu } from "@/lib/menu";
 import { assignSlot, clearSlot, PALETTE_ROW_HEIGHT, resizeLists, reverseSlot, setBank, sortSlot, toggleLists, type PaletteBank, type PaletteSort } from "@/lib/palette";
@@ -239,7 +239,26 @@ function AppBody() {
   // Connected volumes. Asked for, never polled: a 1 Hz scan of every mount
   // point is exactly the kind of idle work the budgets forbid.
   const [devices, setDevices] = useState<readonly Device[]>([]);
-  const [syncing, setSyncing] = useState(false);
+  // The sticks this window is writing to (Export Track, Export Playlist, a
+  // drop on a stick's playlist), each counted on its own so a write to one
+  // stick leaves the others free. The ref answers at once, before the
+  // render that shows it, so a second click cannot slip past.
+  const writingRef = useRef<ReadonlyMap<string, number>>(new Map());
+  const [writingPaths, setWritingPaths] = useState<ReadonlyMap<string, number>>(writingRef.current);
+  const holdDevice = useCallback((path: string) => {
+    const next = new Map(writingRef.current);
+    next.set(path, (next.get(path) ?? 0) + 1);
+    writingRef.current = next;
+    setWritingPaths(next);
+    return () => {
+      const after = new Map(writingRef.current);
+      const count = (after.get(path) ?? 0) - 1;
+      if (count > 0) after.set(path, count);
+      else after.delete(path);
+      writingRef.current = after;
+      setWritingPaths(after);
+    };
+  }, []);
   const [directMigration, setDirectMigration] = useState<{ device: Device; inspection: CatalogInspection; resolve: (catalogRevision: string | null) => void } | null>(null);
   const reviewingDirectExport = useRef(false);
   const [ejectingDeviceId, setEjectingDeviceId] = useState<string | null>(null);
@@ -578,6 +597,16 @@ function AppBody() {
   const exportJobs = useExportProgress();
   const exportBatch = [...exportJobs.values()];
   const exportRunning = exportBatch.some(isExportActive);
+  // A stick is busy while any window exports to it or this one writes to
+  // it; each stick on its own, so exports to different sticks run side by
+  // side. A second one to the same stick waits (the backend refuses it too).
+  const busyDevicePaths = useMemo<ReadonlySet<string>>(() => new Set([
+    ...writingPaths.keys(),
+    ...[...exportJobs.values()].filter(isExportActive).map(job => job.path),
+  ]), [writingPaths, exportJobs]);
+  /** Whether a write to `path` is running now, from this window or another. */
+  const deviceWriting = useCallback((path: string) =>
+    writingRef.current.has(path) || busyDevicePaths.has(path), [busyDevicePaths]);
   const readOnly = (summary?.readOnly ?? false) || advancedPrefs.protectLibrary;
   const canDropCollectionFiles = sessionReady && !readOnly;
   useEffect(() => {
@@ -2496,9 +2525,13 @@ function AppBody() {
         refuse(t("That device is no longer connected."));
         return;
       }
+      if (deviceWriting(path)) {
+        refuse(t("An export to this device is already running."));
+        return;
+      }
       const tracks = [...ids];
       const name = device.name;
-      setSyncing(true);
+      const release = holdDevice(path);
       report(`Writing ${ids.length} track${ids.length === 1 ? "" : "s"} to ${name}…`);
       void (async () => {
         try {
@@ -2512,11 +2545,11 @@ function AppBody() {
           if (e && typeof e === "object" && "kind" in e && e.kind === "cancelled" || e instanceof Error && e.message === "Export stopped.") report("Export stopped.");
           else refuse(e instanceof Error ? e.message : "That export could not be written.");
         } finally {
-          setSyncing(false);
+          release();
         }
       })();
     },
-    [devices, report, refuse, stickDefaults, compatibilityFormat, xdjR1Support, reviewDirectExport, t],
+    [devices, report, refuse, stickDefaults, compatibilityFormat, xdjR1Support, reviewDirectExport, t, deviceWriting, holdDevice],
   );
 
   // Tracks dropped on a stick in the Devices tree: Export Track to it, as
@@ -3021,7 +3054,7 @@ function AppBody() {
 
   const ejectDeviceFromTree = useCallback(async (node: TreeNode) => {
     const path = devicePath(node.id);
-    if (!path || ejectingDeviceRef.current || syncing || exportRunning) return;
+    if (!path || ejectingDeviceRef.current || deviceWriting(path)) return;
     ejectingDeviceRef.current = true;
     setEjectingDeviceId(node.id);
     try {
@@ -3042,7 +3075,7 @@ function AppBody() {
       ejectingDeviceRef.current = false;
       setEjectingDeviceId(null);
     }
-  }, [devices, syncing, exportRunning, tree, report, refuse]);
+  }, [devices, deviceWriting, tree, report, refuse]);
 
   // A stick renamed while the panel is open moves to another mount point on
   // macOS, so the node that was selected names a path that no longer
@@ -3132,7 +3165,11 @@ function AppBody() {
     [deviceLibraries, explorer],
   );
 
-  const deviceBusy = syncing || exportRunning || ejectingDeviceId !== null;
+  // An eject holds every stick: the backend keeps new exports from starting
+  // until the OS has finished it.
+  const ejectingDevice = ejectingDeviceId !== null;
+  const deviceBusyAt = useCallback((path: string | null) =>
+    deviceIsBusy(path, ejectingDevice, busyDevicePaths), [ejectingDevice, busyDevicePaths]);
   useEffect(() => {
     setSelectedNode((selected) => {
       const ref = selected && parseDeviceNodeId(selected.id);
@@ -3158,7 +3195,7 @@ function AppBody() {
         refuse(t("Review the device catalogs before editing its playlists."));
         return;
       }
-      if (deviceBusy) {
+      if (deviceBusyAt(ref.path)) {
         refuse(t("Wait for the device to finish before changing its playlists."));
         return;
       }
@@ -3170,7 +3207,7 @@ function AppBody() {
         refuse(t(errorMessage(e)));
       }
     },
-    [deviceLibraries, deviceBusy, report, refuse, t, treeNodes],
+    [deviceLibraries, deviceBusyAt, report, refuse, t, treeNodes],
   );
   const moveBrowserNode = useCallback((node: TreeNode, parent: string, index: number) => {
     const source = parseDeviceNodeId(node.id);
@@ -3191,11 +3228,11 @@ function AppBody() {
       refuse(t("Review the device catalogs before editing its playlists."));
       return;
     }
-    if (deviceBusy) {
+    if (deviceBusyAt(ref.path)) {
       refuse(t("Wait for the device to finish before changing its playlists."));
       return;
     }
-    setSyncing(true);
+    const release = holdDevice(ref.path);
     void (async () => {
       try {
         // Resolve off-screen selections and repeated rows before checking
@@ -3243,7 +3280,7 @@ function AppBody() {
       } catch (error) {
         refuse(error instanceof Error ? t(error.message) : t("The device library could not be changed."));
       } finally {
-        setSyncing(false);
+        release();
       }
     })();
   });
@@ -3392,7 +3429,7 @@ function AppBody() {
     [selectedNode],
   );
   const canReorderDevice = selectedNode?.kind === "devicePlaylist" && selectedNode.deviceAccess === "editable"
-    && !readOnly && !deviceBusy && sortState.column === "trackNo" && !sortState.descending && query === "" && spec.filter === undefined;
+    && !readOnly && !deviceBusyAt(selectedDeviceRef?.path ?? null) && sortState.column === "trackNo" && !sortState.descending && query === "" && spec.filter === undefined;
   const reorderDeviceTracks = useCallback((node: TreeNode, order: readonly string[]) => {
     const ref = parseDeviceNodeId(node.id);
     if (!ref?.logical) return;
@@ -3423,7 +3460,7 @@ function AppBody() {
       inPlaylist,
       // Greyed while the stick is synced, exported or ejected, as the tree's
       // own edits are, rather than refused on the click.
-      busy: deviceBusy || !canEditDeviceNode(node),
+      busy: deviceBusyAt(ref.path) || !canEditDeviceNode(node),
       // A track the playlist already holds is asked about first, as
       // rekordbox's Devices tree asks Add or Skip [OBS 7.2.14, Winrig
       // 2026-10-12, parity/issue-186 `rekordbox-11`]; the same question and
@@ -3458,7 +3495,7 @@ function AppBody() {
         })();
       },
     };
-  }, [treeNodes, editDevice, deviceBusy, t, confirmRemoval, askDuplicates, refuse]);
+  }, [treeNodes, editDevice, deviceBusyAt, t, confirmRemoval, askDuplicates, refuse]);
   const deviceMenu = useMemo(() => deviceMenuFor(selectedNode), [deviceMenuFor, selectedNode]);
   const selectedDevice = useMemo(
     () => devices.find((device) => deviceId(device) === selectedNode?.id) ?? null,
@@ -3466,12 +3503,11 @@ function AppBody() {
   );
   const [duplicateDeviceRequest, setDuplicateDeviceRequest] = useState<Device | null>(null);
   const openDeviceDuplicateReview = useCallback((node: TreeNode) => {
-    if (deviceBusy) return;
     const device = devices.find((current) => deviceId(current) === node.id);
-    if (!device) return;
+    if (!device || deviceBusyAt(device.path)) return;
     setSelectedNode(node);
     setDuplicateDeviceRequest(device);
-  }, [deviceBusy, devices]);
+  }, [deviceBusyAt, devices]);
   const consumeDeviceDuplicateReview = useCallback(() => setDuplicateDeviceRequest(null), []);
 
   /**
@@ -3482,7 +3518,12 @@ function AppBody() {
   const writeToDevice = useCallback(
     async (playlistIds: readonly string[], device: { name: string; path: string }, options: { retainFailure?: boolean; review?: Device } = {}): Promise<string> => {
       if (!playlistIds.length) return "";
-      setSyncing(true);
+      if (deviceWriting(device.path)) {
+        const said = t("An export to this device is already running.");
+        refuse(said);
+        throw new Error(said);
+      }
+      const release = holdDevice(device.path);
       report(t("Writing to {device}…", { device: device.name }));
       let writeCompleted = false;
       try {
@@ -3508,10 +3549,10 @@ function AppBody() {
         else refuse(said);
         throw new Error(said, { cause: e });
       } finally {
-        setSyncing(false);
+        release();
       }
     },
-    [report, refuse, stickDefaults, deleteUnlistedMusic, compatibilityFormat, xdjR1Support, reviewDirectExport, t],
+    [report, refuse, stickDefaults, deleteUnlistedMusic, compatibilityFormat, xdjR1Support, reviewDirectExport, t, deviceWriting, holdDevice],
   );
 
   const syncToDevice = useCallback(
@@ -3721,14 +3762,14 @@ function AppBody() {
     onDeviceCreate: createOnDevice, onDeviceRename: renameOnDevice,
     onDeviceDelete: deleteOnDevice, onDeviceImport: importFromDevice,
     onEjectDevice: ejectDevice, onFindDeviceDuplicates: openDeviceDuplicateReview,
-    ejectingDeviceId, deviceBusy: syncing || exportRunning || ejectingDeviceId !== null, readOnly,
+    ejectingDeviceId, deviceBusy: ejectingDevice, busyDevices: busyDevicePaths, readOnly,
   }), [
     draggedTracks, addDraggedTo, addDraggedToDevice, exportDraggedTo, readOnly, canDropCollectionFiles, importDroppedFilesTo, importExplorerFolder, exportPlaylist, menuDevices, exportPlaylistFile,
     createPlaylistIn, createFolderIn, deleteNode, renameNode, moveBrowserNode, expandNode, deviceLibraries.errors,
     viewPrefs.playlistCounts, createSmartPlaylistIn, editSmartPlaylist,
     addPlaylistArtwork, addToShortcut, sortItems, createOnDevice, renameOnDevice, deleteOnDevice,
-    importFromDevice, ejectDevice, openDeviceDuplicateReview, ejectingDeviceId, syncing,
-    exportRunning, paletteOpen,
+    importFromDevice, ejectDevice, openDeviceDuplicateReview, ejectingDeviceId, ejectingDevice,
+    busyDevicePaths, paletteOpen,
   ]);
   const subList = useMemo(() => ({
     loadedTracks, onDragTracks: receiveTrackDrag, onDragError: refuse, players: deckCount(layout), onLoadTrack: loadTrack,
@@ -3994,7 +4035,8 @@ function AppBody() {
           onEjectDevice={ejectDevice}
           onFindDeviceDuplicates={openDeviceDuplicateReview}
           ejectingDeviceId={ejectingDeviceId}
-          deviceBusy={deviceBusy}
+          deviceBusy={ejectingDevice}
+          busyDevices={busyDevicePaths}
           onDeviceCreate={createOnDevice}
           onDeviceRename={renameOnDevice}
           onDeviceDelete={deleteOnDevice}
@@ -4017,7 +4059,7 @@ function AppBody() {
             onSync={syncToDevice}
             onRefresh={refreshDevices}
             onError={refuse}
-            busy={deviceBusy}
+            busy={deviceBusyAt(selectedDevice.path)}
             duplicateReviewRequest={duplicateDeviceRequest?.volumeId === selectedDevice.volumeId && duplicateDeviceRequest.path === selectedDevice.path
               ? consumeDeviceDuplicateReview : undefined}
           /></Suspense>

@@ -26,6 +26,49 @@ test("eject after syncing removes successfully synced devices", async ({ page })
   await expect(dialog.getByRole("checkbox", { name: "TEST", exact: true })).toBeVisible();
 });
 
+test("a SYNC to a second stick runs beside one still writing, and the busy stick cannot be synced again", async ({ page }) => {
+  const dialog = await openManager(page);
+  // The mock holds each export until the test lets it finish.
+  await page.evaluate(() => { (window as unknown as { __holdExports: boolean }).__holdExports = true; });
+  const finish = (path: string) => page.evaluate((at) => {
+    (window as unknown as { __finishExport: (path: string) => void }).__finishExport(at);
+  }, path);
+  const sync = dialog.getByRole("button", { name: "SYNC", exact: true });
+  const stick = dialog.getByRole("checkbox", { name: "DJ STICK", exact: true });
+  const test = dialog.getByRole("checkbox", { name: "TEST", exact: true });
+
+  await dialog.getByRole("checkbox", { name: "Melodic Vox", exact: true }).check();
+  await stick.check();
+  await expect(sync).toBeEnabled();
+  await sync.click();
+  await expect(dialog.getByRole("progressbar", { name: "Exporting DJ STICK" })).toBeVisible();
+  await expect(sync).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "Eject DJ STICK" })).toBeDisabled();
+
+  // DJ STICK is still written: untick it, tick TEST, and SYNC goes again.
+  await stick.uncheck();
+  await expect(stick).toBeDisabled();
+  await test.check();
+  await expect(sync).toBeEnabled();
+  await sync.click();
+  await expect(dialog.getByRole("progressbar", { name: "Exporting TEST" })).toBeVisible();
+  await expect(dialog.getByRole("progressbar", { name: "Exporting DJ STICK" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Import", exact: true })).toBeDisabled();
+
+  // The second finishes first; the first goes on writing.
+  await finish("/Volumes/TEST");
+  await expect(dialog.getByLabel("TEST export report")).toContainText("tracks added");
+  await expect(dialog.getByRole("status").last()).toContainText("TEST: Sync complete.");
+  await expect(dialog.getByLabel("DJ STICK export report")).toHaveCount(0);
+  await expect(stick).toBeDisabled();
+
+  await finish("/Volumes/DJ STICK");
+  await expect(dialog.getByLabel("DJ STICK export report")).toContainText("tracks added");
+  await expect(dialog.getByRole("status").last()).toContainText("DJ STICK: Sync complete.");
+  await expect(stick).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "Eject DJ STICK" })).toBeEnabled();
+});
+
 test("Import brings back only what Preferences turns on, and Change import preferences opens them (#199)", async ({ page }) => {
   const dialog = await openManager(page);
   // Two actions, no import ticks in the window.

@@ -229,6 +229,43 @@ When a stick is ticked, `readDevice` calls `deviceSyncState`. That command
 reads the stick's manifest, or rekordbox's `playlists3.sync` if there is no
 manifest, and re-ticks the playlists the stick was last synced with.
 
+### Several exports at once
+
+Exports to different sticks run side by side; the lock is per stick, not
+per window or per run. A SYNC run holds the sticks it was started for from
+the click until it has read them back (`StatusEntry.paths` in
+`SyncManager.tsx`), and any stick with an active `export:progress` job,
+from any window, is held as well. A held stick cannot be ticked for
+another run, ejected, edited, or exported to; the main window keeps the
+same set (`busyDevicePaths` in `App.tsx`, `busyDevices` on `TreeView`) and
+refuses a second Export Playlist or Export Track to a held stick with "An
+export to this device is already running." `reserve_export` refuses it in
+the backend regardless.
+
+What stays global:
+
+- One SYNC preflight at a time. It may ask about missing files or a
+  playlist review, which is one dialog, and it checks the ticked selection.
+  Once its `syncDevices` call is under way, the next SYNC can start.
+- **Import**, the iTunes import, **Format USB**, Device Import Playlist, and
+  an eject. Import and the iTunes import write the library; formatting runs
+  `diskutil` on a whole disk; `eject_device` holds `EXPORT_CANCEL` while the
+  OS ejects, so no reservation can start meanwhile.
+
+Each run has its own entry in the Sync Manager's status line and its own
+show-details lines. A run started while another is running is added beside
+it; one started when nothing runs replaces the finished entries and
+reports, as a new export batch does in `useExportProgress`. When runs
+overlapped, each success line names its sticks. The estimate skips held
+sticks until their run ends.
+
+Nothing in the backend is shared between two such jobs except what a
+single multi-stick `sync_devices` already shares: `EXPORT_CACHE` (converted
+files serialized per entry), `EXPORT_PROGRESS` and `EXPORT_CANCEL` (keyed
+by mount path), and the `edit_gate`/`analysis_write` locks, held only while
+a selection is built. `reserve_export` clears `EXPORT_PROGRESS` only when no
+job is reserved, so a later job never removes a running one's progress.
+
 ### Progress, cancellation, and errors
 
 - **Per-stage progress.** `useExportProgress` (`src/store/useExportProgress.ts`)
@@ -265,7 +302,11 @@ manifest, and re-ticks the playlists the stick was last synced with.
 
 The browser mock (`src/ipc/backend-mock.ts`) implements the same calls with
 in-memory sticks. It emits `export:progress` and `sync:progress` and honors
-`cancelExport`, so Vitest and Playwright can drive the whole UI flow.
+`cancelExport`, so Vitest and Playwright can drive the whole UI flow. It
+writes every destination at once and refuses a second export to a stick it
+is still writing to. With `window.__holdExports = true` each export waits
+mid-copy until `window.__finishExport(path)`, so a test can start another
+beside it.
 
 ## 3. Tauri layer
 

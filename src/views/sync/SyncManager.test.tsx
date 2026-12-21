@@ -951,7 +951,9 @@ describe("SyncManager", () => {
     click(box("Eject after syncing"));
     await settle();
     click(host.querySelector<HTMLButtonElement>('button[aria-label="SYNC"]'));
-    expect(box("Eject after syncing")?.disabled).toBe(true);
+    // The run took the option when it started; it stays open for the next
+    // run, to other sticks, while this one goes on.
+    expect(box("Eject after syncing")?.disabled).toBe(false);
     await settle();
     expect(syncDevices.mock.calls[0]?.[4]).toBe(true);
     expect(host.querySelector('[aria-label="USB A export report"]')?.textContent).toContain("5 tracks added");
@@ -1170,6 +1172,90 @@ describe("SyncManager", () => {
     await settle();
     expect(host.querySelector('[aria-label="USB A export report"]')?.textContent).toContain("5 tracks added");
     expect(status()).toContain("USB B: That device is no longer connected.");
+  });
+
+  it("starts a second SYNC to another stick while the first is still writing, and each reports on its own", async () => {
+    const finish = new Map<string, (reports: SyncDeviceReport[]) => void>();
+    syncDevices.mockImplementation((_playlists: string[], destinations: string[]) =>
+      new Promise<SyncDeviceReport[]>(resolve => { finish.set(destinations.join("\n"), resolve); }));
+    click(box("Closing"));
+    click(box("USB A"));
+    await settle();
+    click(syncButton());
+    await settle();
+    expect(syncDevices).toHaveBeenCalledTimes(1);
+    expect(syncDevices.mock.calls[0]?.[1]).toEqual(["/Volumes/USB A"]);
+    // USB A is held, so SYNC waits for it; it can still be unticked.
+    expect(syncButton()?.disabled).toBe(true);
+    expect(box("USB A")?.disabled).toBe(false);
+    expect(host.querySelector<HTMLButtonElement>('button[aria-label="Eject USB A"]')?.disabled).toBe(true);
+    // Another stick is free: its Eject, its tick and a new selection.
+    expect(host.querySelector<HTMLButtonElement>('button[aria-label="Eject USB B"]')?.disabled).toBe(false);
+    click(box("USB A"));
+    click(box("USB B"));
+    click(box("Warm Up"));
+    await settle();
+    expect(syncButton()?.disabled).toBe(false);
+    // Import writes the library, so it waits for every run.
+    expect([...host.querySelectorAll("button")].find(button => button.textContent?.includes("Import"))?.disabled).toBe(true);
+    click(syncButton());
+    await settle();
+    expect(syncDevices).toHaveBeenCalledTimes(2);
+    expect(syncDevices.mock.calls[1]?.[0]).toEqual(["p1", "p3"]);
+    expect(syncDevices.mock.calls[1]?.[1]).toEqual(["/Volumes/USB B"]);
+    // Both run at once: the second finishes first, and the first goes on.
+    act(() => finish.get("/Volumes/USB B")?.([report("/Volumes/USB B", 20)]));
+    await settle();
+    await settle();
+    expect(host.querySelector('[aria-label="USB B export report"]')?.textContent).toContain("20 tracks added");
+    expect(host.querySelector('[aria-label="USB A export report"]')).toBeNull();
+    expect(status()).toMatch(/^Preparing for export… · USB B: Sync complete\.(Show details)?$/);
+    expect(host.querySelector<HTMLButtonElement>('button[aria-label="Eject USB A"]')?.disabled).toBe(true);
+    act(() => finish.get("/Volumes/USB A")?.([report("/Volumes/USB A", 10)]));
+    await settle();
+    await settle();
+    expect(host.querySelector('[aria-label="USB A export report"]')?.textContent).toContain("10 tracks added");
+    expect(host.querySelector('[aria-label="USB B export report"]')?.textContent).toContain("20 tracks added");
+    expect(status()).toMatch(/^USB A: Sync complete\. · USB B: Sync complete\.(Show details)?$/);
+    expect(host.querySelector<HTMLButtonElement>('button[aria-label="Eject USB A"]')?.disabled).toBe(false);
+  });
+
+  it("keeps a stick that is still syncing out of a second SYNC", async () => {
+    let finish: (reports: SyncDeviceReport[]) => void = () => {};
+    syncDevices.mockImplementationOnce(() => new Promise<SyncDeviceReport[]>(resolve => { finish = resolve; }));
+    click(box("Closing"));
+    click(box("USB A"));
+    await settle();
+    click(syncButton());
+    await settle();
+    // Ticking another stick beside it is not enough: USB A is still written.
+    click(box("USB B"));
+    await settle();
+    expect(syncButton()?.disabled).toBe(true);
+    expect(host.querySelector("#sync-selection-hint:not([hidden])")?.textContent).toBe("USB A is still syncing. Deselect it to sync to other USB devices.");
+    click(syncButton());
+    // Once unticked, it cannot be ticked again until its run ends.
+    click(box("USB A"));
+    expect(box("USB A")?.disabled).toBe(true);
+    click(box("USB A"));
+    expect(box("USB A")?.checked).toBe(false);
+    act(() => finish([report("/Volumes/USB A", 10)]));
+    await settle();
+    await settle();
+    expect(syncDevices).toHaveBeenCalledTimes(1);
+    expect(box("USB A")?.disabled).toBe(false);
+  });
+
+  it("keeps a stick another window is exporting to out of SYNC", async () => {
+    act(() => exportProgress?.({ path: "/Volumes/USB A", state: "copying", done: 1, total: 10, title: "Track", jobId: "4", sequence: 2 }));
+    click(box("Closing"));
+    click(box("USB B"));
+    await settle();
+    expect(box("USB A")?.disabled).toBe(true);
+    expect(syncButton()?.disabled).toBe(false);
+    click(syncButton());
+    await settle();
+    expect(syncDevices.mock.calls[0]?.[1]).toEqual(["/Volumes/USB B"]);
   });
 
   it("Close and Escape both close it", () => {
@@ -1984,7 +2070,7 @@ describe("post-sync device refresh ownership", () => {
     expect(sync.disabled).toBe(true);
     expect(sync.getAttribute("aria-busy")).toBe("true");
     expect(host.querySelector<HTMLButtonElement>('button[aria-label="Eject USB B"]')?.disabled).toBe(true);
-    expect(box("Eject after syncing")?.disabled).toBe(true);
+    expect(box("USB B")?.checked).toBe(true);
     click(sync);
     expect(syncDevices).toHaveBeenCalledTimes(1);
     const pendingLabel = sync.textContent;
