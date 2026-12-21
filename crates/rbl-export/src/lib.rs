@@ -772,8 +772,12 @@ fn in_place_paths(destination: &Path, tracks: &[SourceTrack], previous: &BTreeSe
 ///
 /// A sync that names no library (`db_id` 0) adopts nothing: rows whose
 /// master DB id is 0 do not say which library they came from.
+///
+/// A row reconciliation tied to the track by its file alone
+/// (`reconcile::identical_copies`, named in `identical` by track key) has
+/// been read byte for byte already, and is not read again.
 #[allow(clippy::too_many_arguments, reason = "cold adoption progress and cancellation")]
-fn adopted_paths(destination: &Path, tracks: &[SourceTrack], previous: Option<&Manifest>, in_place: &[Option<String>], db_id: u64, progress: &mut dyn FnMut(&ExportProgress), cancelled: &dyn Fn() -> bool) -> Result<Vec<Option<String>>> {
+fn adopted_paths(destination: &Path, tracks: &[SourceTrack], previous: Option<&Manifest>, in_place: &[Option<String>], db_id: u64, identical: &BTreeMap<String, u32>, progress: &mut dyn FnMut(&ExportProgress), cancelled: &dyn Fn() -> bool) -> Result<Vec<Option<String>>> {
     if db_id == 0 { return Ok(vec![None; tracks.len()]); }
     let recorded: BTreeSet<String> = previous.into_iter().flat_map(|m| &m.tracks).map(ManifestTrack::key).collect();
     let mut claimed: BTreeSet<String> = in_place.iter().flatten().map(|path| path_key(path)).collect();
@@ -785,11 +789,12 @@ fn adopted_paths(destination: &Path, tracks: &[SourceTrack], previous: Option<&M
         let copy = std::fs::metadata(under(destination, &device.audio)).ok()?;
         (copy.is_file() && copy.len() == source.len()).then(|| device.audio.clone())
         })();
+        let compared = track.device.as_ref().is_some_and(|d| identical.get(&track_key(track.id, &track.source_path.to_string_lossy())) == Some(&d.id));
         match candidate {
-            Some(audio) if files_equal_observed(&track.source_path, &under(destination, &audio), &mut |done, total| {
+            Some(audio) if (compared || files_equal_observed(&track.source_path, &under(destination, &audio), &mut |done, total| {
                 progress(&ExportProgress { stage: "checking", done: index, total: tracks.len(), unit: "bytes", bytes_done: done, bytes_total: total, title: track.title.clone(), tracks_done: index, tracks_total: tracks.len(), ..Default::default() });
                 !cancelled()
-            }).map_err(|e| if cancelled() { ExportError::Cancelled } else { e.into() })? && claimed.insert(path_key(&audio)) => Ok(Some(audio)),
+            }).map_err(|e| if cancelled() { ExportError::Cancelled } else { e.into() })?) && claimed.insert(path_key(&audio)) => Ok(Some(audio)),
             _ => Ok(None),
         }
     }).collect()
@@ -1848,7 +1853,10 @@ fn export_cancellable_inner(
         .filter(|p| !p.folder && !p.device_only && p.id != 0 && p.id < reconcile::DEVICE_PLAYLIST_ID_BASE)
         .map(|p| (p.id, p.track_indices.iter().filter_map(|i| tracks.get(*i)).map(|t| track_key(t.id, &t.source_path.to_string_lossy())).collect()))
         .collect();
-    let plan = plan::from_baseline(destination, &before, previous.as_ref(), tracks, playlists, options, playlist_record.as_ref())?;
+    // The stick's own copies of selected tracks its rows do not name by
+    // master ids, read byte for byte once here (`reconcile::identical_copies`).
+    let identical = reconcile::identical_copies(destination, &before, previous.as_ref(), tracks, db_id, Some((&mut *progress, cancelled)))?;
+    let plan = plan::from_baseline(destination, &before, previous.as_ref(), tracks, playlists, options, playlist_record.as_ref(), Some(&identical))?;
     if !plan.unknown_size && fs2::available_space(destination)? < plan.peak_bytes {
         return Err(ExportError::Conflict(format!("Not enough temporary space to sync safely: approximately {} bytes required while the previous library is retained", plan.peak_bytes)));
     }
@@ -2072,7 +2080,7 @@ fn export_cancellable_inner(
 
     let previous_in_place = previous_in_place(destination, previous.as_ref());
     let in_place_paths = in_place_paths(destination, tracks, &previous_in_place);
-    let adopted_paths = adopted_paths(destination, tracks, previous.as_ref(), &in_place_paths, db_id, progress, cancelled)?;
+    let adopted_paths = adopted_paths(destination, tracks, previous.as_ref(), &in_place_paths, db_id, &identical, progress, cancelled)?;
     // An adopted copy keeps its place as a library file on the stick does:
     // never renamed, and nothing else copied over it.
     let kept_paths: Vec<Option<String>> = in_place_paths.iter().zip(&adopted_paths).map(|(a, b)| a.clone().or_else(|| b.clone())).collect();

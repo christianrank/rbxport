@@ -57,21 +57,23 @@ pub fn preview(destination: &Path, tracks: &[SourceTrack], playlists: &[SourcePl
     let rewritten = crate::reconcile::rewritten(playlist_record.as_ref(), &before, previous.as_ref(), tracks, playlists, db_id);
     before.check_baseline_except_at(previous.as_ref(), db_id, &rewritten, Some(destination))?;
     crate::rating_sync::reconcile(&before, previous.as_ref(), db_id, &requested_ratings, generation_matches, pre_sync_core)?;
-    from_baseline(destination, &before, previous.as_ref(), tracks, playlists, options, playlist_record.as_ref())
+    from_baseline(destination, &before, previous.as_ref(), tracks, playlists, options, playlist_record.as_ref(), None)
 }
 
-pub(crate) fn from_baseline(destination: &Path, before: &Snapshot, previous: Option<&Manifest>, tracks: &[SourceTrack], playlists: &[SourcePlaylist], options: &ExportOptions<'_>, record: Option<&crate::sync_record::SyncRecord>) -> Result<SyncPlan> {
-    from_baseline_in(destination, before, previous, tracks, playlists, options, record, allocation_unit(destination))
+/// `identical` as for [`crate::reconcile::prepare`].
+#[allow(clippy::too_many_arguments, reason = "the reconciliation inputs, passed through")]
+pub(crate) fn from_baseline(destination: &Path, before: &Snapshot, previous: Option<&Manifest>, tracks: &[SourceTrack], playlists: &[SourcePlaylist], options: &ExportOptions<'_>, record: Option<&crate::sync_record::SyncRecord>, identical: Option<&std::collections::BTreeMap<String, u32>>) -> Result<SyncPlan> {
+    from_baseline_in(destination, before, previous, tracks, playlists, options, record, identical, allocation_unit(destination))
 }
 
 /// [`from_baseline`] for a stick that stores files in `unit`-byte clusters.
 #[allow(clippy::too_many_arguments, reason = "from_baseline's inputs and the allocation unit it measured")]
-fn from_baseline_in(destination: &Path, before: &Snapshot, previous: Option<&Manifest>, tracks: &[SourceTrack], playlists: &[SourcePlaylist], options: &ExportOptions<'_>, record: Option<&crate::sync_record::SyncRecord>, unit: u64) -> Result<SyncPlan> {
+fn from_baseline_in(destination: &Path, before: &Snapshot, previous: Option<&Manifest>, tracks: &[SourceTrack], playlists: &[SourcePlaylist], options: &ExportOptions<'_>, record: Option<&crate::sync_record::SyncRecord>, identical: Option<&std::collections::BTreeMap<String, u32>>, unit: u64) -> Result<SyncPlan> {
     crate::r1::protect(destination, previous)?;
     crate::check_carried_my_tag_owner(destination, before, options)?;
     let on_disk = |bytes: u64| allocation(bytes, unit);
     let db_id = options.db_id_override.unwrap_or_else(|| options.sync.map_or(0, |s| s.db_id));
-    let crate::reconcile::Prepared { tracks, playlists, device_additions } = crate::reconcile::prepare(destination, before, previous, tracks, playlists, db_id, options, record)?;
+    let crate::reconcile::Prepared { tracks, playlists, device_additions } = crate::reconcile::prepare(destination, before, previous, tracks, playlists, db_id, options, record, identical)?;
     if !before.hot_cue_banks.is_empty() {
         before.hot_cue_banks.protect(&tracks, &crate::assign_ids(&tracks, previous))?;
         crate::retained_bank_artwork(destination, &before.hot_cue_banks)?;
@@ -540,7 +542,7 @@ mod tests {
         let tracks = vec![track(source.path(), 1, 3000)];
         let before = Snapshot::read(usb.path()).unwrap();
         let options = ExportOptions { xdj_r1_support: true, ..Default::default() };
-        let at = |unit| from_baseline_in(usb.path(), &before, None, &tracks, &[], &options, None, unit).unwrap();
+        let at = |unit| from_baseline_in(usb.path(), &before, None, &tracks, &[], &options, None, None, unit).unwrap();
         let (small, large) = (at(4096), at(UNIT));
         assert_eq!(large.database_bytes - small.database_bytes, (DATABASE_FILES + 6) * (UNIT - 4096));
         assert!(large.asset_bytes > small.asset_bytes);
@@ -561,7 +563,7 @@ mod tests {
         let sync = crate::SyncSource { db_id: 123, ..Default::default() };
         let options = ExportOptions { sync: Some(&sync), ..Default::default() };
         let before = Snapshot::read(usb.path()).unwrap();
-        let at = |unit| from_baseline_in(usb.path(), &before, None, &tracks, &playlists, &options, None, unit).unwrap();
+        let at = |unit| from_baseline_in(usb.path(), &before, None, &tracks, &playlists, &options, None, None, unit).unwrap();
         let (small, large) = (at(4096), at(UNIT));
 
         // Audio: 3,000,000 B is 23 clusters, 5,000,001 B is 39.

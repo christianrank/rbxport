@@ -1916,6 +1916,7 @@ mod tests {
             Some(previous),
             &in_place,
             options.sync.map_or(0, |source| source.db_id),
+            &std::collections::BTreeMap::new(),
             &mut |_| {},
             &|| false,
         )

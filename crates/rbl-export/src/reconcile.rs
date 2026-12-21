@@ -127,6 +127,121 @@ fn unique_leaf_playlists(library: &Library) -> BTreeMap<(u32, &str), Option<&Pla
     children
 }
 
+/// Progress and cancellation for the reads [`identical_copies`] makes.
+pub(crate) type Verify<'a> = (&'a mut dyn FnMut(&crate::ExportProgress), &'a dyn Fn() -> bool);
+
+/// The stick's own copies of selected tracks that its rows do not name by
+/// their master ids: by track key, the device row whose audio file holds the
+/// track's source byte for byte.
+///
+/// rekordbox 7, exporting playlists from its iTunes view, wrote rows with the
+/// library's `masterDbId` but a `masterContentId` the library does not have,
+/// for files the library holds as other tracks [OBS: a user's stick,
+/// 2026-12-21: 1,790 of 3,544 rows, ids 26,701 to 930,053, none in
+/// `djmdContent`, each the same file as a library track, by size and name or
+/// title; ASSUME: Apple Music track ids]. Matched by master ids alone, those rows
+/// stayed the stick's and every one of their tracks was copied again beside
+/// its own file, under a numbered name. rekordbox's own lookup of a track the
+/// stick holds goes by those ids (`isCollectionSongForDuplicateSongId`, see
+/// `adopted_paths`); what it does with such rows on a later export is
+/// [UNKNOWN].
+///
+/// Only a row that no track of the selection can claim is considered: one
+/// whose master DB id is this library's, whose content id names no selected
+/// track, and that no earlier export from here recorded. Only a track that
+/// has no row by its master ids and no record of its own is matched. A
+/// candidate is a row whose file has the source's file name, or rekordbox's
+/// shortened form of it ([`stick_names`]), and the source's size; only
+/// candidates are read, so a sync with nothing to match reads no audio, and a
+/// row is matched only when its file holds the same bytes. One row goes to
+/// one track, the first that matches it. `verify` is `None` for a preview,
+/// which reads no audio: there a candidate of the right size counts, as for
+/// the held copies `estimate` counts.
+pub(crate) fn identical_copies(
+    root: &Path,
+    before: &Snapshot,
+    previous: Option<&Manifest>,
+    tracks: &[SourceTrack],
+    db_id: u64,
+    mut verify: Option<Verify<'_>>,
+) -> Result<BTreeMap<String, u32>> {
+    let mut out = BTreeMap::new();
+    if db_id == 0 { return Ok(out); }
+    let Some(library) = before.merged_library() else { return Ok(out) };
+    let selected: BTreeSet<u64> = tracks.iter().map(|t| t.id).filter(|id| *id != 0).collect();
+    let held: BTreeSet<u64> = before.identity.values().filter(|(db, _)| *db == db_id).map(|(_, content)| *content).collect();
+    let recorded_rows: BTreeSet<u32> = previous.into_iter().flat_map(|m| &m.tracks).map(|t| t.export_id).collect();
+    let recorded_keys: BTreeSet<String> = previous.filter(|m| m.db_id == db_id).into_iter().flat_map(|m| &m.tracks).map(crate::ManifestTrack::key).collect();
+    // The rows no selected track can claim, by file name.
+    let mut rows: BTreeMap<String, Vec<(u32, &str)>> = BTreeMap::new();
+    for row in &library.tracks {
+        let Some((db, content)) = before.identity.get(&row.id) else { continue };
+        if *db != db_id || *content == 0 || selected.contains(content) || recorded_rows.contains(&row.id) || row.path.is_empty() { continue; }
+        let name = row.path.rsplit('/').next().unwrap_or_default();
+        rows.entry(crate::path_key(name)).or_default().push((row.id, row.path.as_str()));
+    }
+    if rows.is_empty() { return Ok(out); }
+    let mut claimed = BTreeSet::new();
+    for (index, track) in tracks.iter().enumerate() {
+        if track.id == 0 || track.device.is_some() || held.contains(&track.id) { continue; }
+        let key = crate::track_key(track.id, &track.source_path.to_string_lossy());
+        if recorded_keys.contains(&key) { continue; }
+        let Some(name) = track.source_path.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+        let names = stick_names(&name);
+        let found: Vec<(u32, &str)> = names.iter().filter_map(|n| rows.get(n)).flatten().copied().filter(|(id, _)| !claimed.contains(id)).collect();
+        if found.is_empty() { continue; }
+        let Ok(size) = std::fs::metadata(&track.source_path).map(|m| m.len()) else { continue };
+        // The row on the path this track would be copied to first: that is
+        // the copy a sync would otherwise number its own beside.
+        let preferred = crate::path_key(&crate::layout(track, 0).audio);
+        let mut candidates: Vec<(u32, std::path::PathBuf, bool)> = found.into_iter().filter_map(|(id, path)| {
+            let file = crate::checked_under(root, path).ok()?;
+            std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file() && m.len() == size)
+                .then(|| (id, file, crate::path_key(path) != preferred))
+        }).collect();
+        candidates.sort_by_key(|(id, _, other)| (*other, *id));
+        for (id, file, _) in candidates {
+            let same = match verify.as_mut() {
+                None => true,
+                Some((progress, cancelled)) => crate::files_equal_observed(&track.source_path, &file, &mut |done, total| {
+                    progress(&crate::ExportProgress { stage: "checking", done: index, total: tracks.len(), unit: "bytes", bytes_done: done, bytes_total: total, title: track.title.clone(), tracks_done: index, tracks_total: tracks.len(), ..Default::default() });
+                    !cancelled()
+                }).map_err(|e| if cancelled() { ExportError::Cancelled } else { e.into() })?,
+            };
+            if same {
+                claimed.insert(id);
+                out.insert(key, id);
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The file names, by [`crate::path_key`], under which a stick may hold the
+/// source file `name`: as it is, as this crate spells it on a stick
+/// (`fat_file_name`), and either one shortened, its extension kept.
+///
+/// rekordbox shortens long names: of the 1,790 rows above, 191 held a name
+/// cut to 48 characters, a 44-character prefix of the source's stem and its
+/// extension [OBS: the same stick; every one byte-identical to the library's
+/// file by MD5 where checked]. Whether the limit is always 48, and whether it
+/// trims a trailing space or dot after the cut, is [UNKNOWN], so every prefix
+/// of the stem is accepted; a candidate still needs the source's size and
+/// bytes. One lookup per character of the name, no audio read.
+fn stick_names(name: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for spelled in [crate::path_key(name), crate::path_key(&crate::fat_file_name(name))] {
+        if let Some((stem, extension)) = spelled.rsplit_once('.').filter(|(stem, extension)| !stem.is_empty() && !extension.is_empty()) {
+            names.extend(stem.char_indices().skip(1).map(|(end, _)| format!("{}.{extension}", &stem[..end])));
+        }
+        names.insert(spelled);
+    }
+    names
+}
+
+/// `identical` is [`identical_copies`] as the caller verified it; `None`
+/// makes it here without reading any audio, as a preview does.
 #[allow(clippy::too_many_arguments, reason = "shared validated playlist record accompanies the snapshot")]
 pub fn prepare(
     root: &Path,
@@ -137,6 +252,7 @@ pub fn prepare(
     db_id: u64,
     options: &ExportOptions<'_>,
     record: Option<&SyncRecord>,
+    identical: Option<&BTreeMap<String, u32>>,
 ) -> Result<Prepared> {
     // The library's entries, by track key, before any track is tied to the
     // device row it came from.
@@ -168,7 +284,12 @@ pub fn prepare(
         protect_foreign_membership(before, previous, db_id, &playlists, invalid)?;
     }
     let existing_sources = sources(root, before)?;
-    identify_tracks(&mut tracks, before, previous, db_id, &existing_sources);
+    let unverified;
+    let identical = if let Some(identical) = identical { identical } else {
+        unverified = identical_copies(root, before, previous, &tracks, db_id, None)?;
+        &unverified
+    };
+    identify_tracks(&mut tracks, before, previous, db_id, &existing_sources, identical);
     let (mut additions, mut dropped) = device_additions(before, previous, &keys, &playlists);
     let (kept_here, left_out) = rekordbox_device_additions(before, previous, record, &tracks, &playlists);
     additions.extend(kept_here);
@@ -690,13 +811,17 @@ fn keep_stick_order(playlists: &mut [SourcePlaylist], previous: Option<&Manifest
 }
 
 /// Ties a track already in the selection to the device row it came from, so
-/// its file/analysis are kept rather than treated as a fresh import.
+/// its file/analysis are kept rather than treated as a fresh import: the row
+/// its master ids name, else the one an earlier export recorded, else the one
+/// holding the same file ([`identical_copies`]). The row then carries the
+/// track's master ids, so the next sync finds it by them.
 fn identify_tracks(
     tracks: &mut [SourceTrack],
     before: &Snapshot,
     previous: Option<&Manifest>,
     db_id: u64,
     existing_sources: &BTreeMap<u32, SourceTrack>,
+    identical: &BTreeMap<String, u32>,
 ) {
     let mut identities = BTreeMap::new();
     for (id, (db, content)) in &before.identity {
@@ -709,7 +834,8 @@ fn identify_tracks(
         if track.device.is_some() {
             continue;
         }
-        let identity = identities.get(&track.id).copied().or_else(|| recorded.get(&crate::track_key(track.id, &track.source_path.to_string_lossy())).copied());
+        let key = crate::track_key(track.id, &track.source_path.to_string_lossy());
+        let identity = identities.get(&track.id).copied().or_else(|| recorded.get(&key).copied()).or_else(|| identical.get(&key).copied());
         if let Some(id) = identity {
             if let Some(source) = existing_sources.get(&id) {
                 track.fallback = Some(Box::new(source.clone()));

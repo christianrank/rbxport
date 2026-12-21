@@ -106,6 +106,25 @@ audio [OBS: rekordbox 7.2.19 arm64, 0x1009b7598..0x1009b7690]. The space
 preview counts such tracks as already on the stick, but marks the estimate
 as uncertain until equality is proven (#331).
 
+rekordbox 7, exporting playlists from its iTunes view, also writes rows with
+the library's `masterDbId` but a `masterContentId` the library does not have
+[OBS: a user's stick, 2026-12-21: 1,790 of 3,544 rows; ASSUME: Apple Music
+track ids]. Such a row is tied to a selected track by its file instead
+(`reconcile::identical_copies`): only a row of this library whose content id
+names no selected track and that no earlier export recorded, only for a
+selected track with no row by its master ids and no record, and only when the
+row's file has the source's file name and size and then compares
+byte-for-byte equal. rekordbox shortens long file names (191 of those rows:
+cut to 48 characters, a prefix of the source's stem plus its extension
+[OBS]), so a name that is a prefix of the source's stem with the same
+extension counts as the same name. Only those candidates are read (`checking`, once, before
+the plan; `adopted_paths` does not read them again). One row goes to one
+track. The row then carries the track's master ids, so the next sync finds it
+by them and reads nothing. A row whose file differs stays the stick's, and
+the track is copied beside it. The preview reads no audio: it counts a
+candidate of the right size as kept and marks the estimate as uncertain, as
+above.
+
 **Inputs.** The in-memory library index (`rbl_index::Library`) and a few
 values read from `master.db` through `rbl_db::export_info`: cues, extra
 metadata, My Tags, `DBID`, and alternate file paths. Analysis files come
@@ -499,7 +518,7 @@ is reported as `ExportError::Cancelled`.
 | 11 | Upgrade an old manifest that has no `db_id`, if rekordbox's sync record names the same `DBID`. | inline | Old manifests lack the field. |
 | 12 | Baseline checks. | `reconcile::rewritten`, `Snapshot::check_baseline_except` | Refuses conflicting device/library ownership. `snapshot::legacy_playlist_ids` keeps distinct same-named playlists under separate free ids, and recognizes the same playlist when both formats agree on its name, kind, contents, and folder (#353). |
 | 13 | Stamp the stick's analysis files by file information. | `snapshot::analysis_stamp` | Done after the baseline checks, so a refused sync says so at once (#331). Rechecked before publication. |
-| 14 | Plan: reconcile the selection with the stick, estimate audio actions, and compute peak space. Refuse if free space is below `peak_bytes` and no size is unknown. | `plan::from_baseline`, `reconcile::prepare`, `estimate::estimate_inspected` | The same planner backs the preview. See [Reconcile](#reconcile-what-is-kept-replaced-or-removed) and [Space accounting](#space-accounting). |
+| 14 | Compare the stick's copies of selected tracks whose rows do not name them by master ids (`checking` in bytes). Then plan: reconcile the selection with the stick, estimate audio actions, and compute peak space. Refuse if free space is below `peak_bytes` and no size is unknown. | `reconcile::identical_copies`, `plan::from_baseline`, `reconcile::prepare`, `estimate::estimate_inspected` | The same planner backs the preview. See [Reconcile](#reconcile-what-is-kept-replaced-or-removed) and [Space accounting](#space-accounting). |
 | 15 | Hash recorded tracks whose source revision changed (`planning`). | `PreparationCache::source_hash` | A revision change with the same bytes (a touched mtime) keeps the copy. |
 | 16 | Shared preparation: probe each changed source and determine whether conversion is needed. Conversion runs as that track is staged. | `PreparationCache::needs_conversion`, `with_converted` | Ordinary audio is copied straight from source to the destination stage. Converted output can be reused across sticks within the bounded cache. If the internal cache is full or unwritable, conversion runs in the destination stage. A failed preparation keeps the existing USB version when there is one (`update-failed`), else fails the track. |
 | 17 | Merge the stick's My Tags into the library's. | inline | Tags that exist only on the stick are kept. |

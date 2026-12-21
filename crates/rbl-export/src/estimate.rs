@@ -136,9 +136,14 @@ pub(crate) fn estimate_inspected(
         let profile = conversion.as_ref().map_or_else(String::new, |(target, _)| target.profile());
         let carried = recorded.get(&key).copied();
         // The stick's own copy of a track another writer exported from this
-        // library, which the sync keeps as it is (`adopted_paths`).
+        // library, which the sync keeps as it is (`adopted_paths`): by the
+        // row's master ids, or the row reconciliation tied the track to by
+        // its file (`reconcile::identical_copies`).
+        let tied = track.device.as_ref()
+            .filter(|d| !d.preserve && !d.audio.is_empty() && d.master_db_id == db_id && d.master_content_id == track.id)
+            .map(|d| d.audio.as_str());
         let adopted = carried.is_none() && conversion.is_none() && track.id != 0
-            && held.get(&track.id).is_some_and(|audio| {
+            && held.get(&track.id).map(String::as_str).or(tied).is_some_and(|audio| {
                 std::fs::metadata(under(destination, audio)).is_ok_and(|m| m.is_file() && m.len() == size)
                     && claimed.insert(path_key(audio))
             });
