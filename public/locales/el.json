@@ -2025,5 +2025,6 @@
   "Verification failed ({code}).": "Η επαλήθευση απέτυχε ({code}).",
   "Retry verification": "Νέα επαλήθευση",
   "Open GitHub bug form": "Άνοιγμα φόρμας σφάλματος GitHub",
-  "Copy your description into the public form. Your email and log stay here.": "Αντιγράψτε την περιγραφή σας στη δημόσια φόρμα. Το email και το αρχείο καταγραφής σας παραμένουν εδώ."
+  "Copy your description into the public form. Your email and log stay here.": "Αντιγράψτε την περιγραφή σας στη δημόσια φόρμα. Το email και το αρχείο καταγραφής σας παραμένουν εδώ.",
+  "{device} is still syncing. Deselect it to sync to other USB devices.": "Η συσκευή {device} συγχρονίζεται ακόμη. Αποεπιλέξτε την για συγχρονισμό με άλλες συσκευές USB."
 }

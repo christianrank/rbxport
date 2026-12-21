@@ -2026,5 +2026,6 @@
   "Verification failed ({code}).": "验证失败（{code}）。",
   "Retry verification": "重新验证",
   "Open GitHub bug form": "打开 GitHub 错误报告表单",
-  "Copy your description into the public form. Your email and log stay here.": "请将问题描述复制到公开表单中。您的电子邮箱地址和日志将保留在此处。"
+  "Copy your description into the public form. Your email and log stay here.": "请将问题描述复制到公开表单中。您的电子邮箱地址和日志将保留在此处。",
+  "{device} is still syncing. Deselect it to sync to other USB devices.": "{device} 仍在同步。取消选择它即可同步到其他 USB 设备。"
 }

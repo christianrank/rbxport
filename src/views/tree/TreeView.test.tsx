@@ -120,7 +120,9 @@ it("native device import uses the selected browser row and refuses stale context
 
 it("refuses device import while library protection or a device job blocks the same context action", () => {
   const imported = vi.fn();
-  for (const guard of [{ readOnly: true }, { deviceBusy: true }]) {
+  // Import writes the collection, so an export to any stick holds it, not
+  // only one to the stick it reads.
+  for (const guard of [{ readOnly: true }, { deviceBusy: true }, { busyDevices: new Set(["/Volumes/OTHER"]) }]) {
     act(() => root.render(<TreeView nodes={[playlist]} selectedId={playlist.id} onSelect={() => {}} onDeviceImport={imported} {...guard} />));
     act(() => { expect(runCommand("importPlaylist", { scope: "main" })).toBe(false); });
   }
@@ -330,4 +332,33 @@ it("native file export runs on a playlist, folder and the heading, and refuses h
     act(() => { expect(runCommand("exportPlaylistM3u8", { scope: "main" })).toBe(false); });
   }
   expect(exported).toHaveBeenCalledTimes(8);
+});
+
+it("holds only the stick being written to: its Eject and drops wait, another stick takes an export", () => {
+  const sticks: TreeNode[] = [
+    { id: "device:/Volumes/A", name: "A", kind: "device", depth: 0 },
+    { id: "device:/Volumes/B", name: "B", kind: "device", depth: 0 },
+  ];
+  const dropped = vi.fn();
+  const mount = (busyDevices: ReadonlySet<string>, deviceBusy = false) => act(() => root.render(<TreeView
+    nodes={sticks} selectedId="device:/Volumes/A" onSelect={() => {}} onEjectDevice={() => {}}
+    dragging draggingToDevice onDropTracksOnDevice={dropped}
+    deviceBusy={deviceBusy} busyDevices={busyDevices}
+  />));
+  const eject = (name: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="Eject ${name}"]`);
+  const drop = (name: string) => {
+    const row = eject(name)?.closest("[data-droppable]") ?? null;
+    act(() => { row?.dispatchEvent(new Event("drop", { bubbles: true, cancelable: true })); });
+    return row;
+  };
+  mount(new Set(["/Volumes/A"]));
+  expect(eject("A")?.disabled).toBe(true);
+  expect(eject("B")?.disabled).toBe(false);
+  expect(drop("A")).toBeNull();
+  expect(drop("B")).not.toBeNull();
+  expect(dropped).toHaveBeenCalledExactlyOnceWith("/Volumes/B");
+  // An eject holds every stick.
+  mount(new Set(), true);
+  expect(eject("A")?.disabled).toBe(true);
+  expect(eject("B")?.disabled).toBe(true);
 });

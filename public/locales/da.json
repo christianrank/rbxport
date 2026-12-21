@@ -2019,5 +2019,6 @@
   "Verification failed ({code}).": "Bekræftelsen mislykkedes ({code}).",
   "Retry verification": "Prøv at bekræfte igen",
   "Open GitHub bug form": "Åbn GitHubs fejlformular",
-  "Copy your description into the public form. Your email and log stay here.": "Kopiér din beskrivelse til den offentlige formular. Din e-mailadresse og log bliver her."
+  "Copy your description into the public form. Your email and log stay here.": "Kopiér din beskrivelse til den offentlige formular. Din e-mailadresse og log bliver her.",
+  "{device} is still syncing. Deselect it to sync to other USB devices.": "{device} synkroniseres stadig. Fravælg den for at synkronisere til andre USB-enheder."
 }

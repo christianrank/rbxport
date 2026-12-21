@@ -2026,5 +2026,6 @@
   "Verification failed ({code}).": "A verificação falhou ({code}).",
   "Retry verification": "Repetir verificação",
   "Open GitHub bug form": "Abrir formulário do GitHub",
-  "Copy your description into the public form. Your email and log stay here.": "Copie a descrição para o formulário público. O seu e-mail e o registo ficam aqui."
+  "Copy your description into the public form. Your email and log stay here.": "Copie a descrição para o formulário público. O seu e-mail e o registo ficam aqui.",
+  "{device} is still syncing. Deselect it to sync to other USB devices.": "{device} ainda está sendo sincronizado. Desmarque-o para sincronizar com outros dispositivos USB."
 }
