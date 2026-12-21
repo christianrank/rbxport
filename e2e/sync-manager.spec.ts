@@ -45,9 +45,12 @@ test("a SYNC to a second stick runs beside one still writing, and the busy stick
   await expect(sync).toBeDisabled();
   await expect(dialog.getByRole("button", { name: "Eject DJ STICK" })).toBeDisabled();
 
-  // DJ STICK is still written: untick it, tick TEST, and SYNC goes again.
-  await stick.uncheck();
+  // SYNC unticked DJ STICK as it started; the playlist stays ticked. Tick
+  // TEST, and SYNC goes again.
+  await expect(stick).not.toBeChecked();
   await expect(stick).toBeDisabled();
+  await expect(dialog.getByRole("checkbox", { name: "Melodic Vox", exact: true })).toBeChecked();
+  await expect(sync).toContainText("Syncing…");
   await test.check();
   await expect(sync).toBeEnabled();
   await sync.click();
@@ -66,6 +69,8 @@ test("a SYNC to a second stick runs beside one still writing, and the busy stick
   await expect(dialog.getByLabel("DJ STICK export report")).toContainText("tracks added");
   await expect(dialog.getByRole("status").last()).toContainText("DJ STICK: Sync complete.");
   await expect(stick).toBeEnabled();
+  await expect(stick).not.toBeChecked();
+  await expect(test).not.toBeChecked();
   await expect(dialog.getByRole("button", { name: "Eject DJ STICK" })).toBeEnabled();
 });
 
@@ -187,8 +192,10 @@ test("ticking a stick again brings back what it was last synced with", async ({ 
   await dialog.getByRole("button", { name: "SYNC", exact: true }).click();
   await expect(dialog.getByLabel("DJ STICK export report")).toContainText(/\d+ tracks updated/);
 
-  // Untick everything, tick the stick: its last selection comes back.
-  await dialog.getByRole("checkbox", { name: "DJ STICK", exact: true }).uncheck();
+  // SYNC unticked the stick; untick the playlist, tick the stick: its last
+  // selection comes back.
+  await expect(dialog.getByRole("checkbox", { name: "DJ STICK", exact: true })).not.toBeChecked();
+  await expect(tree.getByRole("checkbox", { name: "Hardstyle" })).toBeChecked();
   await tree.getByRole("checkbox", { name: "Hardstyle" }).uncheck();
   await expect(tree.getByRole("checkbox", { name: "Hardstyle" })).not.toBeChecked();
   await dialog.getByRole("checkbox", { name: "DJ STICK", exact: true }).check();

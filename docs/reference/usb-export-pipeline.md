@@ -235,8 +235,14 @@ Exports to different sticks run side by side; the lock is per stick, not
 per window or per run. A SYNC run holds the sticks it was started for from
 the click until it has read them back (`StatusEntry.paths` in
 `SyncManager.tsx`), and any stick with an active `export:progress` job,
-from any window, is held as well. A held stick cannot be ticked for
-another run, ejected, edited, or exported to; the main window keeps the
+from any window, is held as well. SYNC unticks the sticks it starts for
+(the playlists stay ticked), and nothing ticks them again: not the end of
+the run, a failure or a stop, nor the first-stick choice when another
+stick is plugged in (`syncedHere`). While nothing is ticked, the SYNC button
+shows the latest run's state. A ticked stick becomes held only when
+another window exports to it; SYNC then says it "is still syncing" until it
+is unticked. A held stick cannot be ticked for another run, ejected,
+edited, or exported to; the main window keeps the
 same set (`busyDevicePaths` in `App.tsx`, `busyDevices` on `TreeView`) and
 refuses a second Export Playlist or Export Track to a held stick with "An
 export to this device is already running." `reserve_export` refuses it in
