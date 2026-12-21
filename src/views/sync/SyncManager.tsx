@@ -246,6 +246,8 @@ export function SyncManager({ windowed = false, onClose, onSynced, onReady, onOp
   // opened by hand.
   const [expandedDevices, setExpandedDevices] = useState<ReadonlySet<string>>(new Set());
   const choosePending = useRef<readonly Device[] | null>(null);
+  /** Sticks a SYNC here was started for: SYNC unticked them, and nothing ticks them for the DJ again. */
+  const syncedHere = useRef(new Set<string>());
   const [deviceReads, setDeviceReads] = useState<ReadonlyMap<string, { state?: DeviceSyncState; error?: string }>>(new Map());
   const [estimates, setEstimates] = useState<ReadonlyMap<string, { estimate: SyncEstimate; volumeId: string | undefined }>>(new Map());
   const [estimatesLoading, setEstimatesLoading] = useState(false);
@@ -421,7 +423,8 @@ export function SyncManager({ windowed = false, onClose, onSynced, onReady, onOp
     : tickedDevices.size === 0 ? t("Select a USB device to sync to.")
     : t("Selected playlists will sync to each selected device.");
   // A ticked stick that is still being written to: SYNC waits for it, and
-  // the others can go once it is unticked.
+  // the others can go once it is unticked. A SYNC here unticks its own
+  // sticks, so this is a ticked stick another window began exporting to.
   const tickedBusy = devices.find(device => tickedDevices.has(device.path) && deviceBusy(device.path));
   const syncHint = rekordboxOpen
     ? t("Quit rekordbox to enable synchronization.")
@@ -699,6 +702,7 @@ export function SyncManager({ windowed = false, onClose, onSynced, onReady, onOp
     choosePending.current = null;
     if (tickedDevices.size > 0) return;
     for (const { path } of devices) {
+      if (syncedHere.current.has(path)) continue;
       const read = deviceReads.get(path)?.state;
       if (!read?.selected.some(p => byId.has(p.libraryId))) continue;
       setTickedDevices(new Set([path]));
@@ -824,9 +828,12 @@ export function SyncManager({ windowed = false, onClose, onSynced, onReady, onOp
 
   const canSync = rekordboxOpen === false && selectedCount > 0 && tickedDevices.size > 0 && operation === null
     && !preflight && !tickedBusy && !loadingDevices && !pendingRepair;
-  // SYNC says Syncing… for the run that writes the ticked sticks; ticking
-  // other sticks offers SYNC again for them.
-  const shownRun = tickedDevices.size > 0 ? [...runs].reverse().find(run => [...tickedDevices].every(path => run.paths.includes(path))) : undefined;
+  // SYNC says Syncing… for the run that writes the ticked sticks, or for the
+  // latest run while nothing is ticked: a run unticks its sticks as it
+  // starts. Ticking other sticks offers SYNC again for them.
+  const shownRun = tickedDevices.size > 0
+    ? [...runs].reverse().find(run => [...tickedDevices].every(path => run.paths.includes(path)))
+    : runs.at(-1);
 
   /** Formatting needs diskutil, so only macOS offers it. */
   const canFormat = useMemo(() => detectPlatform().mac, []);
@@ -892,6 +899,12 @@ export function SyncManager({ windowed = false, onClose, onSynced, onReady, onOp
       { id: run, lines: [t("Preparing for export…")], detail: [], running: true, paths: claimed, phase: "preflight" },
     ]);
     setCompletedReports(current => runs.length === 0 ? new Map() : new Map([...current].filter(([path]) => !claimed.includes(path))));
+    // The run's sticks are unticked as it starts: they wait greyed out with
+    // their progress showing, and the playlists stay ticked for the next
+    // stick. They are not ticked again when the run ends, fails or stops,
+    // nor chosen again when a stick is plugged in.
+    setTickedDevices(current => new Set([...current].filter(path => !claimed.includes(path))));
+    for (const path of claimed) syncedHere.current.add(path);
     const say = (lines: string[]) => updateRun(run, { lines });
     void (async () => {
       try {
@@ -1299,7 +1312,7 @@ export function SyncManager({ windowed = false, onClose, onSynced, onReady, onOp
             disabled={!canSync}
             title={rekordboxOpen ? "Quit rekordbox to enable synchronization." : tickedBusy && selectedCount > 0 && !shownRun ? syncHint : undefined}
             aria-label="SYNC"
-            aria-busy={operation !== null || tickedBusy ? true : undefined}
+            aria-busy={operation !== null || tickedBusy || shownRun ? true : undefined}
             aria-describedby="sync-selection-hint"
           >
             {shownRun ? <><LoaderCircle size={16} className={styles.spinner} aria-hidden="true" /> {shownRun.phase === "sync-refresh" ? t("Refreshing…") : "Syncing…"}</> : <>SYNC <ArrowRight size={16} aria-hidden="true" /></>}
