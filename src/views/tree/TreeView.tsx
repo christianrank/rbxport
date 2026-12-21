@@ -25,7 +25,7 @@ import type { TreeExpansion } from "@/lib/session";
 import { runCommand } from "@/lib/commands";
 import { useCommands } from "@/store/useCommands";
 import { exportsToFile, publishTreeMenuState } from "@/lib/menuBar";
-import { canEditDeviceNode, deviceDropPath, parseDeviceNodeId } from "@/lib/deviceLibrary";
+import { canEditDeviceNode, deviceDropPath, deviceIsBusy, nodeDevicePath, parseDeviceNodeId } from "@/lib/deviceLibrary";
 import { useTranslation } from "@/i18n";
 
 /**
@@ -493,7 +493,13 @@ export interface TreeViewProps {
   /** Import Playlist: a stick's playlist copied into the collection. */
   onDeviceImport?: (node: TreeNode) => void;
   ejectingDeviceId?: string | null;
+  /** Every stick waits: one is being ejected. */
   deviceBusy?: boolean;
+  /**
+   * The sticks being exported or written to. Only these wait; another
+   * stick can take an export of its own beside them.
+   */
+  busyDevices?: ReadonlySet<string>;
 }
 
 export const TreeView = memo(function TreeView({
@@ -505,10 +511,15 @@ export const TreeView = memo(function TreeView({
   initialExpansion, onExpansionChange,
   onCreateSmartPlaylist, onEditSmartPlaylist, onAddArtwork, onAddToShortcut, onSortItems,
   railShortcuts, onOpenShortcut, onDeleteShortcut,
-  onEjectDevice, onFindDeviceDuplicates, ejectingDeviceId, deviceBusy = false,
+  onEjectDevice, onFindDeviceDuplicates, ejectingDeviceId, deviceBusy = false, busyDevices,
   onDeviceCreate, onDeviceRename, onDeviceDelete, onDeviceImport, deviceLibraryErrors,
 }: TreeViewProps) {
   const t = useTranslation();
+  /** Whether the stick a row belongs to is being written to or ejected. */
+  const busyAt = useCallback((node: TreeNode) => deviceIsBusy(nodeDevicePath(node.id), deviceBusy, busyDevices), [deviceBusy, busyDevices]);
+  // Import Playlist writes the collection and reads a stick: it waits for
+  // every running export, not only one to the stick it reads.
+  const anyDeviceBusy = deviceBusy || (busyDevices?.size ?? 0) > 0;
   const { advanced: { doubleClickToEdit }, view } = usePreferences();
   // Browse › FontSize is shared with the track list; Line Space is the tree's own.
   const listVars = browseListVars(view, TREE_ROW_H);
@@ -590,7 +601,7 @@ export const TreeView = memo(function TreeView({
     },
     importPlaylist: ({ subject }) => {
       const node = subject === undefined ? selectedNode : nodes.find(item => item.id === subject);
-      if (!onDeviceImport || node?.kind !== "devicePlaylist" || readOnly || deviceBusy) return false;
+      if (!onDeviceImport || node?.kind !== "devicePlaylist" || readOnly || anyDeviceBusy) return false;
       onDeviceImport(node);
       return true;
     },
@@ -607,9 +618,9 @@ export const TreeView = memo(function TreeView({
       kind: selectedNode?.kind ?? null,
       hasChildren: parent !== undefined && childrenOf(nodes, parent).length > 0,
       historySession: selectedNode !== null && isHistorySession(nodes, selectedNode),
-      devices: exportDevices, busy: deviceBusy,
+      devices: exportDevices, busy: anyDeviceBusy,
     });
-  }, [side, selectedNode, nodes, exportDevices, deviceBusy]);
+  }, [side, selectedNode, nodes, exportDevices, anyDeviceBusy]);
   useEffect(() => () => publishTreeMenuState(side, null), [side]);
   /** The row whose name is being typed over, if any. */
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -621,10 +632,10 @@ export const TreeView = memo(function TreeView({
     }
     // A stick's playlist or folder renames in place, as rekordbox's does
     // [OBS 7.2.14: a click on the selected row]; not while it is busy.
-    if (!readOnly && !deviceBusy && canEditDeviceNode(node) && onDeviceRename && (node.kind === "devicePlaylist" || node.kind === "deviceFolder")) {
+    if (!readOnly && !busyAt(node) && canEditDeviceNode(node) && onDeviceRename && (node.kind === "devicePlaylist" || node.kind === "deviceFolder")) {
       setRenamingId(node.id);
     }
-  }, [readOnly, onRenameNode, deviceBusy, onDeviceRename]);
+  }, [readOnly, onRenameNode, busyAt, onDeviceRename]);
   beginRenameRef.current = beginRename;
   const renameNode = useCallback((node: TreeNode, name: string) => {
     if (node.kind === "devicePlaylist" || node.kind === "deviceFolder") onDeviceRename?.(node, name);
@@ -670,13 +681,13 @@ export const TreeView = memo(function TreeView({
   const canMoveTo = useCallback((node: TreeNode) => {
     if (!moving || !carriedIds || carriedIds.has(node.id)) return false;
     if (moving.kind === "devicePlaylist" || moving.kind === "deviceFolder") {
-      if (deviceBusy || !canEditDeviceNode(node) || !isDeviceMenuKind(node.kind)) return false;
+      if (busyAt(node) || !canEditDeviceNode(node) || !isDeviceMenuKind(node.kind)) return false;
       const source = parseDeviceNodeId(moving.id);
       const target = parseDeviceNodeId(node.id);
       return source?.logical === true && target?.logical === true && source.path === target.path && source.format === target.format;
     }
     return node.kind === "playlist" || node.kind === "smartPlaylist" || node.kind === "folder";
-  }, [moving, carriedIds, deviceBusy]);
+  }, [moving, carriedIds, busyAt]);
 
   const onMoveOver = useCallback(
     (node: TreeNode, edge: MoveEdge) => {
@@ -859,7 +870,7 @@ export const TreeView = memo(function TreeView({
               (palette && (node.kind === "playlist" || node.kind === "smartPlaylist")) ||
               Boolean(onMoveNode) &&
               (node.kind === "playlist" || node.kind === "smartPlaylist" || node.kind === "folder" ||
-                (!deviceBusy && node.deviceAccess === "editable" && (node.kind === "devicePlaylist" || node.kind === "deviceFolder")))
+                (!busyAt(node) && node.deviceAccess === "editable" && (node.kind === "devicePlaylist" || node.kind === "deviceFolder")))
             }
             moveEdge={moveTo?.node.id === node.id ? moveTo.edge : null}
             onMoveStart={onMoveNode ? setMoving : undefined}
@@ -868,13 +879,13 @@ export const TreeView = memo(function TreeView({
             onMoveEnd={endMove}
             onEjectDevice={onEjectDevice}
             ejecting={node.id === ejectingDeviceId}
-            deviceBusy={deviceBusy}
-            // Not while a stick is being synced, exported or ejected, as its
-            // Eject and its menu are greyed then: a second write would race
-            // the one running.
-            tracksToDevice={!deviceBusy && Boolean(dragging) && draggingToDevice && onDropTracksOnDevice ? deviceDropPath(node, "tracks") : null}
+            deviceBusy={busyAt(node)}
+            // Not while this stick is being synced, exported or ejected, as
+            // its Eject and its menu are greyed then: a second write would
+            // race the one running. Another stick still takes the drop.
+            tracksToDevice={!busyAt(node) && Boolean(dragging) && draggingToDevice && onDropTracksOnDevice ? deviceDropPath(node, "tracks") : null}
             onDropTracksOnDevice={onDropTracksOnDevice}
-            playlistToDevice={!deviceBusy && onExport ? deviceDropPath(node, "playlist") : null}
+            playlistToDevice={!busyAt(node) && onExport ? deviceDropPath(node, "playlist") : null}
             onDropNodeOnDevice={exportDropped}
             libraryError={libraryError === undefined ? undefined : t(libraryError)}
           />;
@@ -890,7 +901,7 @@ export const TreeView = memo(function TreeView({
         <ContextMenu
           x={menu.x}
           y={menu.y}
-          rows={[{ label: t("Find duplicate playlists"), action: deviceBusy ? null : "findDeviceDuplicates" }]}
+          rows={[{ label: t("Find duplicate playlists"), action: busyAt(menu.node) ? null : "findDeviceDuplicates" }]}
           label={t("Device")}
           context={{ inPlaylist: false, hasFile: false, readOnly: false }}
           onChoose={() => onFindDeviceDuplicates?.(menu.node)}
@@ -900,9 +911,11 @@ export const TreeView = memo(function TreeView({
         <ContextMenu
           x={menu.x}
           y={menu.y}
-          rows={deviceTreeMenu(menu.node.kind).map((row) => typeof row !== "string" && !canEditDeviceNode(menu.node) && "action" in row && row.action !== "deviceImportPlaylist" ? { ...row, action: null } : row)}
+          rows={deviceTreeMenu(menu.node.kind).map((row) => typeof row !== "string" && "action" in row && (row.action === "deviceImportPlaylist"
+            ? anyDeviceBusy
+            : !canEditDeviceNode(menu.node)) ? { ...row, action: null } : row)}
           label={menu.node.kind === "deviceFolder" ? "Folder" : menu.node.kind === "devicePlaylists" ? "Playlists" : "Playlist"}
-          context={{ inPlaylist: false, hasFile: false, readOnly: readOnly || deviceBusy }}
+          context={{ inPlaylist: false, hasFile: false, readOnly: readOnly || busyAt(menu.node) }}
           onChoose={(action) => {
             switch (action) {
               case "deviceCreatePlaylist":

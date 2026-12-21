@@ -663,6 +663,45 @@ describe("USB music cleanup", () => {
   });
 });
 
+describe("USB exports to several sticks", () => {
+  type Held = { __holdExports?: boolean; __finishExport?: (path: string) => void; __heldExports?: Map<string, () => void> };
+  const page = globalThis as unknown as Held;
+  afterEach(() => {
+    for (const finish of page.__heldExports?.values() ?? []) finish();
+    delete page.__holdExports;
+    delete page.__finishExport;
+    delete page.__heldExports;
+  });
+  const until = async (done: () => boolean) => {
+    for (let i = 0; i < 50 && !done(); i++) await new Promise(resolve => setTimeout(resolve, 0));
+    expect(done()).toBe(true);
+  };
+
+  it("writes two sticks started one after the other at the same time, and refuses a second export to the same stick", async () => {
+    const backend = createMockBackend({ trackCount: 20 });
+    const playlist = (await backend.playlistTree()).find(n => n.kind === "playlist")!.id;
+    const [a, b] = (await backend.listDevices()).map(d => d.path);
+    page.__holdExports = true;
+    const first = backend.syncDevices([playlist], [a!], undefined);
+    await until(() => page.__heldExports?.has(a!) === true);
+    const second = backend.exportPlaylist(playlist, b!, undefined, false);
+    await until(() => page.__heldExports?.has(b!) === true);
+    // Both are writing now.
+    expect((await backend.exportProgress()).filter(job => job.state === "copying").map(job => job.path).sort()).toEqual([a, b].sort());
+    // The same stick is refused while it is written, by every route.
+    await expect(backend.exportPlaylist(playlist, a!, undefined, false)).rejects.toThrow("An export to this device is already running.");
+    await expect(backend.exportTracksToDevice(["100001"], b!)).rejects.toThrow("An export to this device is already running.");
+    expect(await backend.syncDevices([playlist], [a!], undefined)).toEqual([{ path: a, error: "An export to this device is already running." }]);
+    page.__finishExport?.(b!);
+    await expect(second).resolves.toMatchObject({ verified: true });
+    page.__finishExport?.(a!);
+    expect((await first)[0]).toMatchObject({ path: a, report: { verified: true } });
+    // Once they are done, either stick takes an export again.
+    page.__holdExports = false;
+    await expect(backend.exportPlaylist(playlist, a!, undefined, false)).resolves.toMatchObject({ verified: true });
+  });
+});
+
 describe("mock preview", () => {
   it("previews a track from a point, pauses the deck, and stops where it is", async () => {
     const backend = createMockBackend({ trackCount: 20 });
