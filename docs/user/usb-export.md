@@ -159,12 +159,16 @@ rating import reads the old values as the same stars.
   folder ticks every playlist and intelligent playlist under it. The list
   updates when the library changes while the window is open; ticks on
   deleted playlists are removed.
-- Exports to different sticks can run at the same time. While a SYNC is
-  writing, untick its stick, tick another stick (and other playlists if you
-  like), and click **SYNC** again; Export Playlist, Export Track, and drops
-  on another stick in the main window also start beside it. Each stick shows
-  its own progress and report. A stick that is still being written to waits:
-  it cannot be ticked, ejected, edited, or exported to until it is done.
+- Exports to different sticks can run at the same time. When a SYNC starts,
+  its sticks are unticked; the playlists stay ticked. While it is writing,
+  tick another stick (and other playlists if you like) and click **SYNC**
+  again; Export Playlist, Export Track, and drops on another stick in the
+  main window also start beside it. Each stick shows its own progress and
+  report. A stick that is still being written to waits: it cannot be
+  ticked, ejected, edited, or exported to until it is done. Its tick does
+  not come back when the sync ends, fails or is stopped; tick it again to
+  sync it again. If the main window starts exporting to a stick ticked
+  here, SYNC waits until you untick it.
   **Import**, the iTunes import, and **Format USB** wait until every export
   has finished.
 
