@@ -242,7 +242,8 @@ function AppBody() {
   const [devices, setDevices] = useState<readonly Device[]>([]);
   // The sticks this window is writing to (Export Track, Export Playlist, a
   // drop on a stick's playlist), each counted on its own so a write to one
-  // stick leaves the others free. The ref answers at once, before the
+  // stick leaves the others free, and one request finishing does not free a
+  // stick another is still writing to. The ref answers at once, before the
   // render that shows it, so a second click cannot slip past.
   const writingRef = useRef<ReadonlyMap<string, number>>(new Map());
   const [writingPaths, setWritingPaths] = useState<ReadonlyMap<string, number>>(writingRef.current);
@@ -3520,8 +3521,9 @@ function AppBody() {
     async (playlistIds: readonly string[], device: { name: string; path: string }, options: { retainFailure?: boolean; review?: Device } = {}): Promise<string> => {
       if (!playlistIds.length) return "";
       if (deviceWriting(device.path)) {
-        const said = t("An export to this device is already running.");
-        refuse(said);
+        // A script gets the backend's own words, as when that one refuses.
+        const said = "An export to this device is already running.";
+        refuse(t(said));
         throw new Error(said);
       }
       const release = holdDevice(device.path);

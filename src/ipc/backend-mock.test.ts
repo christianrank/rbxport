@@ -689,7 +689,7 @@ describe("USB exports to several sticks", () => {
     // Both are writing now.
     expect((await backend.exportProgress()).filter(job => job.state === "copying").map(job => job.path).sort()).toEqual([a, b].sort());
     // The same stick is refused while it is written, by every route.
-    await expect(backend.exportPlaylist(playlist, a!, undefined, false)).rejects.toThrow("An export to this device is already running.");
+    await expect(backend.exportPlaylist(playlist, a!, undefined, false)).rejects.toMatchObject({ kind: "busy", message: "An export to this device is already running." });
     await expect(backend.exportTracksToDevice(["100001"], b!)).rejects.toThrow("An export to this device is already running.");
     expect(await backend.syncDevices([playlist], [a!], undefined)).toEqual([{ path: a, error: "An export to this device is already running." }]);
     page.__finishExport?.(b!);

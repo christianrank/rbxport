@@ -44,7 +44,7 @@ vi.mock("@/views/tree/TreeView", () => ({
     held.deviceBusy = props.deviceBusy;
     held.busyDevices = props.busyDevices;
     held.currentExport = props.onExport;
-    return <button data-device-busy={props.deviceBusy} onClick={() => {
+    return <button onClick={() => {
       const clicked: TreeNode = held.menuKind === "history" && held.historyNode ? held.historyNode : held.menuKind === "collection"
         ? { id: "playlists", name: "Playlists", kind: "collection", depth: 0 }
         : { id: "playlist-clicked", name: "Clicked", kind: held.menuKind === "folder" ? "folder" : "playlist", depth: 0, childCount: 1 };
@@ -157,7 +157,7 @@ it("exports the clicked playlist to a current destination and reports translated
 
 
 it.each(["same destination refused", "different destination succeeds"] as const)(
-  "keeps device controls busy until the last direct export ends: %s",
+  "keeps a stick's controls busy until its own direct export ends: %s",
   async (scenario) => {
     const success: Awaited<ReturnType<Backend["exportPlaylist"]>> = {
       tracks: 0, playlists: 1, bytesCopied: 0, analysisFiles: 0, reused: 0, removed: 0,
@@ -166,26 +166,30 @@ it.each(["same destination refused", "different destination succeeds"] as const)
     let finishFirst!: (report: typeof success) => void;
     held.exportPlaylist.mockImplementationOnce(() => new Promise<typeof success>((resolve) => { finishFirst = resolve; }));
     const second = scenario === "same destination refused" ? device : { ...device, path: "/Volumes/OTHER", name: "Other" };
-    if (second === device) held.exportPlaylist.mockRejectedValueOnce(new Error("An export to this device is already running."));
-    else held.exportPlaylist.mockResolvedValueOnce(success);
+    if (second !== device) held.exportPlaylist.mockResolvedValueOnce(success);
     await mountAndOpenMenu();
-    const busy = () => host.querySelector("[data-device-busy]")?.getAttribute("data-device-busy");
-    expect(busy()).toBe("false");
+    // Each stick waits on its own: the one still written to stays held, and
+    // no other stick is.
+    const busy = () => [...held.busyDevices ?? []];
+    expect(busy()).toEqual([]);
 
     await act(async () => { held.menuChoice?.(); await Promise.resolve(); });
     expect(held.exportPlaylist).toHaveBeenCalledTimes(1);
-    expect(busy()).toBe("true");
-    // Script requests are independent of the tree menu. Completing this
-    // request must not re-enable eject/edit while the first is pending.
+    expect(busy()).toEqual([device.path]);
+    // Script requests are independent of the tree menu. Completing or
+    // refusing this request must not re-enable eject/edit on the first stick
+    // while its export is pending. A busy stick is refused before the backend
+    // is asked, in the words the backend uses.
     await act(async () => {
       const reply = await held.script?.({ id: 2, action: "export", args: { playlist: "second", device: second } });
       if (second === device) expect(reply).toEqual({ error: "An export to this device is already running." });
       else expect(reply).not.toHaveProperty("error");
     });
-    expect(held.exportPlaylist.mock.calls.map((c) => c[1])).toEqual([device.path, second.path]);
-    expect(busy()).toBe("true");
+    expect(held.exportPlaylist.mock.calls.map((c) => c[1])).toEqual(second === device ? [device.path] : [device.path, second.path]);
+    expect(busy()).toEqual([device.path]);
+    expect(held.deviceBusy).toBe(false);
     await act(async () => { finishFirst(success); await Promise.resolve(); });
-    expect(busy()).toBe("false");
+    expect(busy()).toEqual([]);
   },
 );
 

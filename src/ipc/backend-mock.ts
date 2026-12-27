@@ -1075,7 +1075,7 @@ export function createMockBackend(options: MockOptions = {}): Backend {
   };
   const mockExport = async (path: string, write: () => ExportReport) => {
     const release = reserveExport(path);
-    if (!release) throw Object.assign(new Error(alreadyExporting), { kind: "internal" });
+    if (!release) throw Object.assign(new Error(alreadyExporting), { kind: "busy" });
     try {
       return await mockExportReserved(path, write);
     } finally {
@@ -2707,7 +2707,7 @@ export function createMockBackend(options: MockOptions = {}): Backend {
     exportTracksToDevice: (tracks, destination, defaults) => {
       const device = devices.find((d) => d.path === destination);
       if (!device) return Promise.reject(new Error("That device is no longer connected."));
-      if (writingExports.has(destination)) return Promise.reject(Object.assign(new Error(alreadyExporting), { kind: "internal" }));
+      if (writingExports.has(destination)) return Promise.reject(Object.assign(new Error(alreadyExporting), { kind: "busy" }));
       const loose = looseTracks.get(destination) ?? new Set<string>();
       for (const track of tracks) loose.add(track);
       looseTracks.set(destination, loose);
