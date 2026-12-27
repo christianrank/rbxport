@@ -2034,5 +2034,6 @@
   "Verification failed ({code}).": "認証に失敗しました（{code}）。",
   "Retry verification": "認証を再試行",
   "Open GitHub bug form": "GitHub の不具合報告フォームを開く",
-  "Copy your description into the public form. Your email and log stay here.": "公開フォームに説明をコピーしてください。メールアドレスとログはここに残ります。"
+  "Copy your description into the public form. Your email and log stay here.": "公開フォームに説明をコピーしてください。メールアドレスとログはここに残ります。",
+  "{device} is still syncing. Deselect it to sync to other USB devices.": "{device} はまだ同期中です。他のUSBデバイスに同期するには、選択を解除してください。"
 }

@@ -178,6 +178,21 @@ export function deviceParentFor(node: TreeNode): string | null {
   return null;
 }
 
+/** The stick a tree row belongs to: the stick's own row or a row of one of its libraries. */
+export function nodeDevicePath(id: string): string | null {
+  return devicePath(id) ?? parseDeviceNodeId(id)?.path ?? null;
+}
+
+/**
+ * Whether a stick is being written to or ejected, so its own edits, drops
+ * and Eject wait. `all` stands for what holds every stick at once (an
+ * eject); `paths` are the sticks with an export or a write running, each
+ * on its own, so exports to other sticks can start beside them.
+ */
+export function deviceIsBusy(path: string | null, all: boolean, paths: ReadonlySet<string> | undefined): boolean {
+  return all || (path !== null && (paths?.has(path) ?? false));
+}
+
 /**
  * The stick a drag dropped on `node` exports to, by mount path, or `null`
  * where the Devices tree takes no such drop.

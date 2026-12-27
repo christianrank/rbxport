@@ -2025,5 +2025,6 @@
   "Verification failed ({code}).": "Verifieringen misslyckades ({code}).",
   "Retry verification": "Försök verifiera igen",
   "Open GitHub bug form": "Öppna GitHubs felformulär",
-  "Copy your description into the public form. Your email and log stay here.": "Kopiera din beskrivning till det offentliga formuläret. Din e-postadress och logg stannar här."
+  "Copy your description into the public form. Your email and log stay here.": "Kopiera din beskrivning till det offentliga formuläret. Din e-postadress och logg stannar här.",
+  "{device} is still syncing. Deselect it to sync to other USB devices.": "{device} synkroniseras fortfarande. Avmarkera den för att synkronisera till andra USB-enheter."
 }

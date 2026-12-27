@@ -38,7 +38,7 @@ import { useColumns } from "@/store/useColumns";
 import { clampWidth, subBounds, subHeightBounds, subTreeBounds } from "@/lib/splitter";
 import { useSplitterDrag } from "@/lib/useSplitterDrag";
 import { nextSort, specForNode, type SortState, DEFAULT_SORT } from "@/lib/viewSpec";
-import { deviceNodeId, parseDeviceNodeId } from "@/lib/deviceLibrary";
+import { deviceIsBusy, deviceNodeId, nodeDevicePath, parseDeviceNodeId } from "@/lib/deviceLibrary";
 import styles from "./SubBrowser.module.css";
 
 /** What the sub-browser's tree does that the shell has to do for it. */
@@ -47,7 +47,7 @@ export type SubTreeProps = Pick<
   "dragging" | "onDropTracks" | "canDropToDevicePlaylists" | "onDropDeviceTracks" | "draggingToDevice" | "onDropTracksOnDevice" | "onExport" | "exportDevices" | "onExportFile" | "onCreatePlaylist" | "onCreateFolder"
   | "onImportFolderPlaylist" | "onDeleteNode" | "onRenameNode" | "onMoveNode" | "onDropFiles" | "onExpand" | "showCounts"
   | "onCreateSmartPlaylist" | "onEditSmartPlaylist" | "onAddArtwork"
-  | "onAddToShortcut" | "onSortItems" | "onEjectDevice" | "ejectingDeviceId" | "deviceBusy"
+  | "onAddToShortcut" | "onSortItems" | "onEjectDevice" | "ejectingDeviceId" | "deviceBusy" | "busyDevices"
   | "onDeviceCreate" | "onDeviceRename" | "onDeviceDelete" | "onDeviceImport" | "deviceLibraryErrors"
   | "readOnly" | "palette"
 >;
@@ -355,7 +355,7 @@ export const SubBrowser = memo(function SubBrowser({
         onRemoveFromHistory={removeFromHistory}
         onReorder={
           !list.readOnly && (spec.source.kind === "playlist" ||
-            (selected?.kind === "devicePlaylist" && selected.deviceAccess === "editable" && !tree.deviceBusy && !(sort ?? DEFAULT_SORT).descending)) &&
+            (selected?.kind === "devicePlaylist" && selected.deviceAccess === "editable" && !deviceIsBusy(nodeDevicePath(selected.id), tree.deviceBusy ?? false, tree.busyDevices) && !(sort ?? DEFAULT_SORT).descending)) &&
           (sort ?? DEFAULT_SORT).column === "trackNo" && query === ""
             ? reorderPlaylist
             : undefined

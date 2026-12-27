@@ -2028,5 +2028,6 @@
   "Verification failed ({code}).": "Ověření se nezdařilo ({code}).",
   "Retry verification": "Opakovat ověření",
   "Open GitHub bug form": "Otevřít formulář na GitHubu",
-  "Copy your description into the public form. Your email and log stay here.": "Zkopírujte popis do veřejného formuláře. Váš e-mail a protokol zůstanou zde."
+  "Copy your description into the public form. Your email and log stay here.": "Zkopírujte popis do veřejného formuláře. Váš e-mail a protokol zůstanou zde.",
+  "{device} is still syncing. Deselect it to sync to other USB devices.": "{device} se stále synchronizuje. Zrušte jeho výběr, chcete-li synchronizovat do jiných zařízení USB."
 }

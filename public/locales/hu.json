@@ -2027,5 +2027,6 @@
   "Verification failed ({code}).": "Sikertelen ellenőrzés ({code}).",
   "Retry verification": "Ellenőrzés újra",
   "Open GitHub bug form": "GitHub hibabejelentő megnyitása",
-  "Copy your description into the public form. Your email and log stay here.": "Másolja a leírást a nyilvános űrlapra. Az e-mail-cím és a napló itt marad."
+  "Copy your description into the public form. Your email and log stay here.": "Másolja a leírást a nyilvános űrlapra. Az e-mail-cím és a napló itt marad.",
+  "{device} is still syncing. Deselect it to sync to other USB devices.": "A(z) {device} szinkronizálása még folyamatban van. Szüntesse meg a kijelölését, ha más USB-eszközökre szeretne szinkronizálni."
 }

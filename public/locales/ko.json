@@ -2025,5 +2025,6 @@
   "Verification failed ({code}).": "인증에 실패했습니다({code}).",
   "Retry verification": "인증 다시 시도",
   "Open GitHub bug form": "GitHub 오류 신고 양식 열기",
-  "Copy your description into the public form. Your email and log stay here.": "설명을 공개 양식에 복사하세요. 이메일 주소와 로그는 여기에 남습니다."
+  "Copy your description into the public form. Your email and log stay here.": "설명을 공개 양식에 복사하세요. 이메일 주소와 로그는 여기에 남습니다.",
+  "{device} is still syncing. Deselect it to sync to other USB devices.": "{device}이(가) 아직 동기화 중입니다. 다른 USB 장치로 동기화하려면 선택을 해제하십시오."
 }
