@@ -42,6 +42,12 @@ test("missing export tracks retain distinct IDs and literal selected playlist la
   await missing.locator("button").first().click();
   await expect(missing).toHaveCount(0);
   expect(await page.evaluate(() => (window as unknown as { contextSyncs: number }).contextSyncs)).toBe(0);
+  // SYNC unticked the stick as it started, and cancelling does not tick it
+  // again; the playlist stays ticked.
+  const stick = manager.getByRole("checkbox", { name: "DJ STICK", exact: true });
+  await expect(stick).not.toBeChecked();
+  await expect(manager.getByRole("checkbox", { name: "Melodic Vox", exact: true })).toBeChecked();
+  await stick.check();
   await manager.getByRole("button", { name: "Synchronisation", exact: true }).click();
   await expect(missing).toBeVisible();
   await missing.locator("button").last().click();
